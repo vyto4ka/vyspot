@@ -1,0 +1,195 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.0.1; leave empty to use v<version> from pubspec.yaml)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  NDK_VERSION: '28.2.13676358'
+
+jobs:
+  release-android:
+    name: Build & Publish Android Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        run: |
+          PUBSPEC_VER="$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -n 1)"
+          if [[ -z "$PUBSPEC_VER" ]]; then
+            echo "ERROR: Could not parse version from pubspec.yaml" >&2
+            exit 1
+          fi
+
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${PUBSPEC_VER}"
+          fi
+
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK packages and NDK
+        run: |
+          SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Set up Rust for Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/vyspot-dataplane
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Configure optional release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_PROPERTIES: ${{ secrets.ANDROID_KEY_PROPERTIES }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEY_PROPERTIES}" ]]; then
+            echo "Using release signing keystore from repository secrets."
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > android/app/upload-keystore.jks
+            {
+              printf '%s\n' "${ANDROID_KEY_PROPERTIES}" | grep -vE '^[[:space:]]*storeFile[[:space:]]*=' || true
+              echo "storeFile=upload-keystore.jks"
+            } > android/key.properties
+            echo "signed_mode=release" >> "$GITHUB_ENV"
+          else
+            echo "No keystore secrets configured; falling back to Android SDK debug signing key."
+            echo "signed_mode=debug-fallback" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run Rust tests and clippy
+        run: |
+          cargo test --manifest-path rust/vyspot-dataplane/Cargo.toml
+          cargo clippy --manifest-path rust/vyspot-dataplane/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build and test helper.dex (UID 2000)
+        run: bash tool/build_helper_dex.sh
+
+      - name: Cross-compile Rust dataplane (.so)
+        run: bash tool/build_rust_android.sh all
+
+      - name: Analyze and test Flutter & kequi
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter test packages/kequi
+
+      - name: Run Android JVM unit tests
+        run: |
+          flutter build apk --debug --config-only
+          ./android/gradlew -p android :app:testDebugUnitTest
+
+      - name: Build per-ABI release APKs
+        run: |
+          mkdir -p dist
+          VER="${{ steps.meta.outputs.version }}"
+
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/vyspot-${VER}-arm64-v8a.apk"
+          unzip -l "dist/vyspot-${VER}-arm64-v8a.apk" | grep "lib/arm64-v8a/libvyspot_dataplane.so"
+          unzip -l "dist/vyspot-${VER}-arm64-v8a.apk" | grep "assets/helper/helper.dex"
+          ! unzip -l "dist/vyspot-${VER}-arm64-v8a.apk" | grep -E "lib/(armeabi-v7a|x86|x86_64)/"
+
+          flutter build apk --release --target-platform android-arm
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/vyspot-${VER}-armeabi-v7a.apk"
+          unzip -l "dist/vyspot-${VER}-armeabi-v7a.apk" | grep "lib/armeabi-v7a/libvyspot_dataplane.so"
+          unzip -l "dist/vyspot-${VER}-armeabi-v7a.apk" | grep "assets/helper/helper.dex"
+          ! unzip -l "dist/vyspot-${VER}-armeabi-v7a.apk" | grep -E "lib/(arm64-v8a|x86|x86_64)/"
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+
+          SIGN_NOTE="Подпись APK: релизный ключ (keystore)."
+          if [[ "${signed_mode}" == "debug-fallback" ]]; then
+            SIGN_NOTE="Подпись APK: временная подпись стандартным debug-ключом Android SDK (без релизного keystore)."
+          fi
+
+          cat > /tmp/release_notes.md <<EOF
+          ## vyspot ${TAG}
+
+          Первая тестовая сборка прозрачной безрутовой раздачи VPN на Android с интеграцией [Lemonochka/keqdroid](https://github.com/Lemonochka/keqdroid).
+
+          ### Файлы релиза
+          - \`vyspot-${VER}-arm64-v8a.apk\` — для современных 64-битных устройств Android (рекомендуется)
+          - \`vyspot-${VER}-armeabi-v7a.apk\` — для 32-битных устройств Android
+          - \`SHA256SUMS.txt\` — контрольные суммы SHA-256
+
+          ### Примечания
+          - ${SIGN_NOTE}
+          - Требует Android 8.0+ (прозрачный безрутовый режим \`TestNetwork\` — Android 13–17, а также Android 11–12L при наличии \`setPreferTestNetworks\`).
+          - Работает через внешний \`Shizuku\` (\`Shizuku-API\`), встроенный \`Wireless ADB\` (однократный ввод 6-значного PIN в шторке без \`BIND_ACCESSIBILITY_SERVICE\`), \`Root\` или в резервном режиме \`Local Proxy Fallback\`.
+          EOF
+
+          PRERELEASE_FLAG=""
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --title "vyspot ${TAG}" --notes-file /tmp/release_notes.md
+          else
+            gh release create "${TAG}" dist/* \
+              --title "vyspot ${TAG}" \
+              --notes-file /tmp/release_notes.md \
+              ${PRERELEASE_FLAG}
+          fi

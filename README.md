@@ -2,6 +2,16 @@
 
 Прозрачная раздача VPN без root-прав на Android через штатную точку доступа Wi-Fi, USB-модем (RNDIS / NCM) и USB-C Ethernet с маршрутизацией трафика в [Lemonochka/keqdroid](https://github.com/Lemonochka/keqdroid) или любой системный `VpnService` и нормализацией `TTL = 64` (`HLIM = 64`).
 
+## Скачать
+
+Готовые APK публикуются в разделе **[Релизы (Releases)](https://github.com/vyto4ka/vyspot/releases)** (последняя сборка — **[Latest Release](https://github.com/vyto4ka/vyspot/releases/latest)**):
+
+- `vyspot-<version>-arm64-v8a.apk` — для большинства современных 64-битных Android-устройств;
+- `vyspot-<version>-armeabi-v7a.apk` — для старых и бюджетных устройств с 32-битным Android;
+- `SHA256SUMS.txt` — контрольные суммы файлов релиза.
+
+> Предварительные сборки `0.0.x` пока подписываются стандартным debug-ключом Android SDK без релизного keystore (при переходе на боевую подпись потребуется переустановка поверх тестовой версии).
+
 ## Как это работает
 
 Стандартный Android Tethering отправляет транзитный трафик подключённых устройств по отдельной таблице маршрутизации напрямую в мобильный интерфейс (`rmnet_data`), минуя активный `VpnService` и уменьшая `TTL` клиентских пакетов на единицу.

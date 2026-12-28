@@ -1,0 +1,77 @@
+name: Сообщить об ошибке (Bug Report)
+description: Описать сбой, проблему запуска, раздачи или совместимости
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за отчёт! Перед отправкой убедитесь, что проблема воспроизводится на последнем релизе или `nightly`-сборке.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Версия vyspot
+      description: Номер релиза (например `v0.0.3`) или короткий хеш коммита `nightly`
+      placeholder: "v0.0.3 (arm64-v8a)"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Устройство, версия Android и прошивка
+      description: Модель телефона, версия Android и оболочка (Pixel / One UI / HyperOS / LineageOS и т.д.)
+      placeholder: "Pixel 8, Android 15 (stock)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: privilege_mode
+    attributes:
+      label: Режим привилегий (UID 2000)
+      options:
+        - Внешний Shizuku (Shizuku-API)
+        - Встроенный Wireless ADB
+        - Root (su)
+        - Без UID 2000 (Local Proxy Fallback)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: routing_mode
+    attributes:
+      label: Режим маршрутизации
+      options:
+        - Системный VPN / keqdroid TUN
+        - SOCKS5 прокси keqdroid (127.0.0.1:1080)
+        - Local Proxy Fallback
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Что произошло и как воспроизвести
+      description: Подробно опишите шаги воспроизведения, ожидаемое и фактическое поведение
+      placeholder: |
+        1. Запустил keqdroid / VPN
+        2. Включил раздачу в vyspot
+        3. Получил ошибку...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Диагностический отчёт / логи
+      description: Вставьте отчёт из кнопки копирования в карточке ошибки или на экране журнала vyspot
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Проверка перед отправкой
+      options:
+        - label: Я проверил(а), что в приложенных логах нет приватных ключей, паролей и персональных данных
+          required: true

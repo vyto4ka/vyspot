@@ -13,12 +13,8 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 
 use crate::dns_hijack::{DnsHijacker, DNS_PORT};
-use crate::egress_android::{
-    connect_bound_tcp, normalize_packet_hop_limit, NORMALIZED_HOP_LIMIT,
-};
-use crate::icmp_handler::{
-    transport_checksum_ipv4, transport_checksum_ipv6, IPPROTO_TCP,
-};
+use crate::egress_android::{connect_bound_tcp, normalize_packet_hop_limit, NORMALIZED_HOP_LIMIT};
+use crate::icmp_handler::{transport_checksum_ipv4, transport_checksum_ipv6, IPPROTO_TCP};
 use crate::socks5_upstream::{connect_tcp as socks5_connect_tcp, Socks5Target};
 use crate::stats::{ActiveTcpGuard, SharedStats};
 use crate::tun_device::SmolTunDevice;
@@ -172,7 +168,10 @@ fn inspect_initial_tcp_syn(packet: &[u8], ipv6_enabled: bool) -> Option<(SocketA
         4 => {
             let ihl = ((packet[0] & 0x0f) as usize) * 4;
             let frag = u16::from_be_bytes([packet.get(6).copied()?, packet.get(7).copied()?]);
-            if ihl < 20 || (frag & 0x1fff) != 0 || packet.len() < ihl + 20 || packet[9] != IPPROTO_TCP
+            if ihl < 20
+                || (frag & 0x1fff) != 0
+                || packet.len() < ihl + 20
+                || packet[9] != IPPROTO_TCP
             {
                 return None;
             }
@@ -394,12 +393,7 @@ impl TcpRelayStack {
         let (to_up_tx, to_up_rx) = mpsc::channel::<Vec<u8>>(RELAY_CHANNEL_CAPACITY);
         let (from_up_tx, from_up_rx) = mpsc::channel::<UpstreamMsg>(RELAY_CHANNEL_CAPACITY);
 
-        let upstream_task = self.spawn_upstream_worker(
-            target_addr,
-            epoch,
-            to_up_rx,
-            from_up_tx,
-        );
+        let upstream_task = self.spawn_upstream_worker(target_addr, epoch, to_up_rx, from_up_tx);
 
         let now = Instant::now();
         let session = TcpSession {
@@ -462,7 +456,9 @@ impl TcpRelayStack {
             let stream = match connect_res {
                 Ok(s) => s,
                 Err(e) => {
-                    stats.set_last_error(format!("TCP upstream connect to {target_addr} failed: {e}"));
+                    stats.set_last_error(format!(
+                        "TCP upstream connect to {target_addr} failed: {e}"
+                    ));
                     let _ = from_up_tx.send(UpstreamMsg::Reset).await;
                     notify.notify_one();
                     return;
@@ -554,8 +550,7 @@ impl TcpRelayStack {
             }
 
             // Timeouts
-            if !session.handshake_done
-                && now.duration_since(session.created_at) >= TCP_SYN_TIMEOUT
+            if !session.handshake_done && now.duration_since(session.created_at) >= TCP_SYN_TIMEOUT
             {
                 sock.abort();
                 continue;

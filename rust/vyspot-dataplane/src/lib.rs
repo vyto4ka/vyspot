@@ -9,8 +9,11 @@ pub mod tcp_relay;
 pub mod tun_device;
 pub mod udp_nat;
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -20,6 +23,55 @@ use crate::engine::{DataplaneConfig, DataplaneEngine};
 use crate::stats::DataplaneStats;
 
 static LAST_START_ERROR: Mutex<String> = Mutex::new(String::new());
+static NEXT_ENGINE_HANDLE: AtomicI64 = AtomicI64::new(1);
+static ENGINE_REGISTRY: OnceLock<Mutex<HashMap<i64, Arc<DataplaneEngine>>>> = OnceLock::new();
+
+fn engine_registry() -> &'static Mutex<HashMap<i64, Arc<DataplaneEngine>>> {
+    ENGINE_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn register_engine(engine: DataplaneEngine) -> i64 {
+    let engine = Arc::new(engine);
+    let mut map = engine_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        let candidate = NEXT_ENGINE_HANDLE.fetch_add(1, Ordering::Relaxed);
+        if candidate <= 0 {
+            let _ = NEXT_ENGINE_HANDLE.compare_exchange(
+                candidate.wrapping_add(1),
+                1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            continue;
+        }
+        if let Entry::Vacant(entry) = map.entry(candidate) {
+            entry.insert(engine);
+            return candidate;
+        }
+    }
+}
+
+pub(crate) fn get_engine(handle: i64) -> Option<Arc<DataplaneEngine>> {
+    if handle <= 0 {
+        return None;
+    }
+    let map = engine_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.get(&handle).cloned()
+}
+
+pub(crate) fn remove_engine(handle: i64) -> Option<Arc<DataplaneEngine>> {
+    if handle <= 0 {
+        return None;
+    }
+    let mut map = engine_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.remove(&handle)
+}
 
 pub fn set_last_start_error(msg: impl Into<String>) {
     if let Ok(mut guard) = LAST_START_ERROR.lock() {
@@ -88,7 +140,7 @@ pub extern "system" fn Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStart<
             }
         };
         match DataplaneEngine::start(cfg) {
-            Ok(engine) => Box::into_raw(Box::new(engine)) as jlong,
+            Ok(engine) => register_engine(engine) as jlong,
             Err(err) => {
                 set_last_start_error(err);
                 0
@@ -133,16 +185,18 @@ pub extern "system" fn Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeUpdate
     gate_open: jboolean,
 ) -> jboolean {
     let result = catch_unwind(AssertUnwindSafe(|| -> jboolean {
-        if handle <= 0 || dns_target.is_null() {
+        if dns_target.is_null() {
             return JNI_FALSE;
         }
+        let Some(engine) = get_engine(handle) else {
+            return JNI_FALSE;
+        };
         let Ok(raw_dns) = env.get_string(&dns_target) else {
             return JNI_FALSE;
         };
         let Ok(dns_str) = raw_dns.to_str() else {
             return JNI_FALSE;
         };
-        let engine = unsafe { &*(handle as *const DataplaneEngine) };
         match engine.update_upstream(vpn_net_handle as u64, dns_str, gate_open != JNI_FALSE) {
             Ok(()) => JNI_TRUE,
             Err(_) => JNI_FALSE,
@@ -159,11 +213,9 @@ pub extern "system" fn Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeGetSta
     handle: jlong,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| -> jstring {
-        let json = if handle <= 0 {
-            default_error_stats_json("")
-        } else {
-            let engine = unsafe { &*(handle as *const DataplaneEngine) };
-            engine.stats_json()
+        let json = match get_engine(handle) {
+            Some(engine) => engine.stats_json(),
+            None => default_error_stats_json(""),
         };
 
         match env.new_string(json) {
@@ -182,12 +234,9 @@ pub extern "system" fn Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStop<'
     handle: jlong,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if handle <= 0 {
-            return;
+        if let Some(engine) = remove_engine(handle) {
+            engine.stop();
         }
-        let engine = unsafe { Box::from_raw(handle as *mut DataplaneEngine) };
-        engine.stop();
-        drop(engine);
     }));
 }
 
@@ -263,7 +312,13 @@ mod tests {
         pkt
     }
 
-    fn make_ipv6_tcp_syn(src: Ipv6Addr, sport: u16, dst: Ipv6Addr, dport: u16, mss: u16) -> Vec<u8> {
+    fn make_ipv6_tcp_syn(
+        src: Ipv6Addr,
+        sport: u16,
+        dst: Ipv6Addr,
+        dport: u16,
+        mss: u16,
+    ) -> Vec<u8> {
         let tcp_len = 24usize;
         let mut pkt = vec![0u8; 40 + tcp_len];
         pkt[0] = 0x60;
@@ -288,7 +343,13 @@ mod tests {
         pkt
     }
 
-    fn make_icmpv4_echo_request(src: Ipv4Addr, dst: Ipv4Addr, id: u16, seq: u16, data: &[u8]) -> Vec<u8> {
+    fn make_icmpv4_echo_request(
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        id: u16,
+        seq: u16,
+        data: &[u8],
+    ) -> Vec<u8> {
         let icmp_len = 8 + data.len();
         let total = 20 + icmp_len;
         let mut pkt = vec![0u8; total];
@@ -312,7 +373,13 @@ mod tests {
         pkt
     }
 
-    fn make_icmpv6_echo_request(src: Ipv6Addr, dst: Ipv6Addr, id: u16, seq: u16, data: &[u8]) -> Vec<u8> {
+    fn make_icmpv6_echo_request(
+        src: Ipv6Addr,
+        dst: Ipv6Addr,
+        id: u16,
+        seq: u16,
+        data: &[u8],
+    ) -> Vec<u8> {
         let icmp_len = 8 + data.len();
         let mut pkt = vec![0u8; 40 + icmp_len];
         pkt[0] = 0x60;
@@ -351,7 +418,8 @@ mod tests {
             "fallbackListenAddr": "0.0.0.0:10800"
         }"#;
 
-        let cfg: DataplaneConfig = serde_json::from_str(raw_cfg).expect("valid DataplaneConfig JSON");
+        let cfg: DataplaneConfig =
+            serde_json::from_str(raw_cfg).expect("valid DataplaneConfig JSON");
         assert_eq!(cfg.tun_fd, 42);
         assert_eq!(cfg.mtu, 1400);
         assert!(!cfg.ipv6_enabled);
@@ -415,10 +483,7 @@ mod tests {
         let mut syn6 = make_ipv6_tcp_syn(s6, 51000, d6, 443, 1440);
         assert!(clamp_tcp_mss(&mut syn6, 1400));
         assert_eq!(u16::from_be_bytes([syn6[62], syn6[63]]), 1340);
-        assert_eq!(
-            transport_checksum_ipv6(s6, d6, IPPROTO_TCP, &syn6[40..]),
-            0
-        );
+        assert_eq!(transport_checksum_ipv6(s6, d6, IPPROTO_TCP, &syn6[40..]), 0);
     }
 
     #[test]
@@ -463,8 +528,8 @@ mod tests {
         // Path MTU Discovery: oversized DF=1 IPv4 packet (> 1400) -> ICMP Type 3 Code 4 MTU=1400
         let big_payload = vec![0x55u8; 1450];
         let big_v4 = make_icmpv4_echo_request(s4, d4, 1, 1, &big_payload);
-        let ptb4 =
-            check_mtu_and_build_ptb(&big_v4, 1400, TUN_ROUTER_IPV4, TUN_ROUTER_IPV6).expect("PTB v4");
+        let ptb4 = check_mtu_and_build_ptb(&big_v4, 1400, TUN_ROUTER_IPV4, TUN_ROUTER_IPV6)
+            .expect("PTB v4");
         assert_eq!(ptb4[8], NORMALIZED_HOP_LIMIT);
         assert_eq!(ptb4[20], 3);
         assert_eq!(ptb4[21], 4);
@@ -473,8 +538,8 @@ mod tests {
 
         // Oversized IPv6 packet (> 1400) -> ICMPv6 Type 2 Code 0 MTU=1400
         let big_v6 = make_icmpv6_echo_request(s6, d6, 1, 1, &big_payload);
-        let ptb6 =
-            check_mtu_and_build_ptb(&big_v6, 1400, TUN_ROUTER_IPV4, TUN_ROUTER_IPV6).expect("PTB v6");
+        let ptb6 = check_mtu_and_build_ptb(&big_v6, 1400, TUN_ROUTER_IPV4, TUN_ROUTER_IPV6)
+            .expect("PTB v6");
         assert_eq!(ptb6[7], NORMALIZED_HOP_LIMIT);
         assert_eq!(ptb6[40], 2);
         assert_eq!(ptb6[41], 0);
@@ -506,10 +571,26 @@ mod tests {
 
         // LRU eviction test at capacity 3
         let mut table = LruNatTable::<u32>::new(3);
-        let k1 = NatKey::new(UdpNatMode::Eim, "192.168.43.10:1001".parse().unwrap(), dst_a);
-        let k2 = NatKey::new(UdpNatMode::Eim, "192.168.43.10:1002".parse().unwrap(), dst_a);
-        let k3 = NatKey::new(UdpNatMode::Eim, "192.168.43.10:1003".parse().unwrap(), dst_a);
-        let k4 = NatKey::new(UdpNatMode::Eim, "192.168.43.10:1004".parse().unwrap(), dst_a);
+        let k1 = NatKey::new(
+            UdpNatMode::Eim,
+            "192.168.43.10:1001".parse().unwrap(),
+            dst_a,
+        );
+        let k2 = NatKey::new(
+            UdpNatMode::Eim,
+            "192.168.43.10:1002".parse().unwrap(),
+            dst_a,
+        );
+        let k3 = NatKey::new(
+            UdpNatMode::Eim,
+            "192.168.43.10:1003".parse().unwrap(),
+            dst_a,
+        );
+        let k4 = NatKey::new(
+            UdpNatMode::Eim,
+            "192.168.43.10:1004".parse().unwrap(),
+            dst_a,
+        );
 
         assert!(table.insert(k1, NatTracker::new(0, 1), 1).is_none());
         assert!(table.insert(k2, NatTracker::new(0, 1), 2).is_none());
@@ -518,7 +599,9 @@ mod tests {
         // Touch k1 so k2 becomes the least-recently-used entry
         assert!(table.get_and_touch(&k1, 100).is_some());
 
-        let evicted = table.insert(k4, NatTracker::new(200, 1), 4).expect("LRU eviction");
+        let evicted = table
+            .insert(k4, NatTracker::new(200, 1), 4)
+            .expect("LRU eviction");
         assert_eq!(evicted.0, k2);
         assert_eq!(evicted.1, 2);
         assert_eq!(table.len(), 3);
@@ -877,10 +960,9 @@ mod tests {
         });
 
         let (client_raw_fd, engine_tun_fd) = create_dgram_socketpair();
-        let client_tun = unsafe {
-            tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd))
-        }
-        .unwrap();
+        let client_tun =
+            unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd)) }
+                .unwrap();
 
         let cfg = DataplaneConfig {
             tun_fd: engine_tun_fd,
@@ -1045,10 +1127,9 @@ mod tests {
         });
 
         let (client_raw_fd, engine_tun_fd) = create_dgram_socketpair();
-        let client_tun = unsafe {
-            tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd))
-        }
-        .unwrap();
+        let client_tun =
+            unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd)) }
+                .unwrap();
 
         let cfg = DataplaneConfig {
             tun_fd: engine_tun_fd,
@@ -1152,16 +1233,637 @@ mod tests {
         let err = DataplaneEngine::start(cfg)
             .err()
             .expect("starting on non-epollable /dev/null must fail");
-        assert!(err.contains("AsyncFd::register failed"), "unexpected err: {err}");
-        assert!(err.contains(&format!("fd={raw_fd}")), "missing fd in err: {err}");
+        assert!(
+            err.contains("AsyncFd::register failed"),
+            "unexpected err: {err}"
+        );
+        assert!(
+            err.contains(&format!("fd={raw_fd}")),
+            "missing fd in err: {err}"
+        );
         assert!(err.contains("/dev/null"), "missing target in err: {err}");
 
         // Verify fd is still valid and was NOT closed inside Rust
         let flags_after = unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
-        assert!(flags_after >= 0, "Rust must not close raw_fd on start failure");
+        assert!(
+            flags_after >= 0,
+            "Rust must not close raw_fd on start failure"
+        );
         drop(file);
 
         crate::set_last_start_error(err.clone());
         assert_eq!(crate::get_last_start_error(), err);
+    }
+
+    #[test]
+    fn engine_handle_registry_lifecycle_and_safety() {
+        let make_fallback_cfg = || DataplaneConfig {
+            tun_fd: -1,
+            mtu: 1400,
+            ipv6_enabled: false,
+            upstream_mode: "fallback_only".to_string(),
+            vpn_net_handle: 0,
+            dns_target: "127.0.0.1:53".to_string(),
+            block_dot_853: true,
+            udp_nat_mode: "eim".to_string(),
+            egress_gate_open: true,
+            socks5_addr: String::new(),
+            socks5_user: String::new(),
+            socks5_pass: String::new(),
+            fallback_enabled: true,
+            fallback_listen_addr: "127.0.0.1:0".to_string(),
+        };
+
+        let e1 = DataplaneEngine::start(make_fallback_cfg()).expect("start engine 1");
+        let e2 = DataplaneEngine::start(make_fallback_cfg()).expect("start engine 2");
+
+        let h1 = crate::register_engine(e1);
+        let h2 = crate::register_engine(e2);
+        assert!(h1 >= 1, "handle 1 must be positive, got {h1}");
+        assert!(h2 > h1, "handles must strictly increase: h1={h1}, h2={h2}");
+
+        // Invalid / unknown handles must never resolve or panic
+        assert!(crate::get_engine(0).is_none());
+        assert!(crate::get_engine(-1).is_none());
+        assert!(crate::get_engine(i64::MIN).is_none());
+        assert!(crate::get_engine(i64::MAX).is_none());
+        assert!(crate::get_engine(h2 + 10_000).is_none());
+        assert!(crate::remove_engine(0).is_none());
+        assert!(crate::remove_engine(-42).is_none());
+
+        // Valid handle supports update_upstream and stats_json safely
+        let got1 = crate::get_engine(h1).expect("h1 must be registered");
+        got1.update_upstream(777, "172.19.0.2:53", true)
+            .expect("update_upstream on registered handle");
+        let stats_val: serde_json::Value =
+            serde_json::from_str(&got1.stats_json()).expect("valid stats JSON");
+        assert_eq!(stats_val["fallbackRunning"], true);
+        drop(got1);
+
+        // Removing handle is idempotent and cleanly stops the engine without affecting h2
+        let removed1 = crate::remove_engine(h1).expect("first remove of h1 succeeds");
+        removed1.stop();
+        assert!(crate::get_engine(h1).is_none());
+        assert!(crate::remove_engine(h1).is_none());
+
+        assert!(crate::get_engine(h2).is_some());
+        let removed2 = crate::remove_engine(h2).expect("first remove of h2 succeeds");
+        removed2.stop();
+        assert!(crate::remove_engine(h2).is_none());
+    }
+
+    #[tokio::test]
+    async fn egress_gate_closed_drops_traffic_and_blocks_egress() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        let mock_dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mock_dns_addr = mock_dns.local_addr().unwrap();
+
+        let mock_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mock_udp_addr = mock_udp.local_addr().unwrap();
+
+        let (client_raw_fd, engine_tun_fd) = create_dgram_socketpair();
+        let client_tun =
+            unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd)) }
+                .unwrap();
+
+        let cfg = DataplaneConfig {
+            tun_fd: engine_tun_fd,
+            mtu: 1400,
+            ipv6_enabled: false,
+            upstream_mode: "vpn".to_string(),
+            vpn_net_handle: 0,
+            dns_target: mock_dns_addr.to_string(),
+            block_dot_853: true,
+            udp_nat_mode: "eim".to_string(),
+            egress_gate_open: false,
+            socks5_addr: String::new(),
+            socks5_user: String::new(),
+            socks5_pass: String::new(),
+            fallback_enabled: false,
+            fallback_listen_addr: "127.0.0.1:0".to_string(),
+        };
+
+        let engine = DataplaneEngine::start(cfg).expect("start engine with closed gate");
+
+        let client_ip = Ipv4Addr::new(192, 168, 43, 60);
+        let icmp_pkt =
+            make_icmpv4_echo_request(client_ip, Ipv4Addr::new(8, 8, 8, 8), 1, 1, b"gate");
+        let dns_pkt = build_udp_ip_packet(
+            SocketAddr::new(client_ip.into(), 50053),
+            "8.8.8.8:53".parse().unwrap(),
+            b"blocked-dns",
+        )
+        .unwrap();
+        let udp_pkt = build_udp_ip_packet(
+            SocketAddr::new(client_ip.into(), 50054),
+            mock_udp_addr,
+            b"blocked-udp",
+        )
+        .unwrap();
+        let tcp_syn = make_ipv4_tcp_syn(
+            SocketAddr::new(client_ip.into(), 50055),
+            "1.1.1.1:443".parse().unwrap(),
+            100,
+            Some(1460),
+            0x02,
+            0,
+            &[],
+        );
+
+        write_tun_pkt(&client_tun, &icmp_pkt).await;
+        write_tun_pkt(&client_tun, &dns_pkt).await;
+        write_tun_pkt(&client_tun, &udp_pkt).await;
+        write_tun_pkt(&client_tun, &tcp_syn).await;
+
+        let mut dropped = 0u64;
+        for _ in 0..100 {
+            dropped = engine.stats_snapshot().dropped_gate_packets;
+            if dropped >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            dropped, 4,
+            "all 4 IPv4 packets must be dropped by closed gate"
+        );
+
+        // Nothing may escape to upstream DNS or UDP servers
+        let mut buf = [0u8; 256];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), mock_dns.recv_from(&mut buf))
+                .await
+                .is_err(),
+            "DNS query must not leave device while gate is closed"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), mock_udp.recv_from(&mut buf))
+                .await
+                .is_err(),
+            "UDP packet must not leave device while gate is closed"
+        );
+
+        // No synthetic replies should be written back to client_tun
+        let n = unsafe {
+            libc::read(
+                client_tun.get_ref().as_raw_fd(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        assert_eq!(n, -1, "client_tun must remain silent while gate is closed");
+        assert_eq!(
+            std::io::Error::last_os_error().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        engine.stop();
+    }
+
+    #[tokio::test]
+    async fn update_upstream_hot_repinning_switches_dns_handle_and_gate() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+
+        let dns1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dns1_addr = dns1.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, peer)) = dns1.recv_from(&mut b).await {
+                let mut reply = b"DNS1:".to_vec();
+                reply.extend_from_slice(&b[..n]);
+                let _ = dns1.send_to(&reply, peer).await;
+            }
+        });
+
+        let dns2_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dns2_udp_addr = dns2_udp.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, peer)) = dns2_udp.recv_from(&mut b).await {
+                let mut reply = b"DNS2_UDP:".to_vec();
+                reply.extend_from_slice(&b[..n]);
+                let _ = dns2_udp.send_to(&reply, peer).await;
+            }
+        });
+
+        let dns3_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dns3_tcp_addr = dns3_tcp.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = dns3_tcp.accept().await {
+                let mut b = [0u8; 64];
+                if let Ok(n) = s.read(&mut b).await {
+                    let mut reply = b"DNS3_TCP:".to_vec();
+                    reply.extend_from_slice(&b[..n]);
+                    let _ = s.write_all(&reply).await;
+                    let _ = s.shutdown().await;
+                }
+            }
+        });
+
+        let udp_srv = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp_srv_addr = udp_srv.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, peer)) = udp_srv.recv_from(&mut b).await {
+                let mut reply = b"UDP:".to_vec();
+                reply.extend_from_slice(&b[..n]);
+                let _ = udp_srv.send_to(&reply, peer).await;
+            }
+        });
+
+        let (client_raw_fd, engine_tun_fd) = create_dgram_socketpair();
+        let client_tun =
+            unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd)) }
+                .unwrap();
+
+        let cfg = DataplaneConfig {
+            tun_fd: engine_tun_fd,
+            mtu: 1400,
+            ipv6_enabled: false,
+            upstream_mode: "vpn".to_string(),
+            vpn_net_handle: 100,
+            dns_target: dns1_addr.to_string(),
+            block_dot_853: true,
+            udp_nat_mode: "eim".to_string(),
+            egress_gate_open: false,
+            socks5_addr: String::new(),
+            socks5_user: String::new(),
+            socks5_pass: String::new(),
+            fallback_enabled: false,
+            fallback_listen_addr: "127.0.0.1:0".to_string(),
+        };
+
+        let engine = DataplaneEngine::start(cfg).expect("start engine for hot re-pinning");
+        let client_dns: SocketAddr = "192.168.43.80:53100".parse().unwrap();
+        let external_dns: SocketAddr = "8.8.8.8:53".parse().unwrap();
+
+        // 1. Gate starts closed -> DNS query dropped
+        let q0 = build_udp_ip_packet(client_dns, external_dns, b"while-closed").unwrap();
+        write_tun_pkt(&client_tun, &q0).await;
+        for _ in 0..50 {
+            if engine.stats_snapshot().dropped_gate_packets >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(engine.stats_snapshot().dropped_gate_packets >= 1);
+
+        // 2. Open gate targeting dns1
+        engine
+            .update_upstream(100, &dns1_addr.to_string(), true)
+            .expect("open gate on dns1");
+        let q1 = build_udp_ip_packet(client_dns, external_dns, b"first").unwrap();
+        write_tun_pkt(&client_tun, &q1).await;
+        let r1 = read_tun_pkt(&client_tun).await;
+        let parsed1 = parse_udp_packet(&r1).expect("dns1 reply");
+        assert_eq!(parsed1.payload, b"DNS1:first");
+
+        // 3. Hot re-pin #1: change vpn_net_handle (100 -> 200, increments epoch) and switch dns_target to dns2_udp
+        engine
+            .update_upstream(200, &dns2_udp_addr.to_string(), true)
+            .expect("hot re-pin to dns2_udp");
+
+        // Verify UDP *:53 hijack continues cleanly after epoch increment
+        let q2 = build_udp_ip_packet(client_dns, external_dns, b"second").unwrap();
+        write_tun_pkt(&client_tun, &q2).await;
+        let r2 = read_tun_pkt(&client_tun).await;
+        let parsed2 = parse_udp_packet(&r2).expect("dns2_udp reply after hot re-pinning");
+        assert_eq!(parsed2.payload, b"DNS2_UDP:second");
+
+        // Verify UDP NAT continues cleanly on the new epoch
+        let client_udp: SocketAddr = "192.168.43.80:55200".parse().unwrap();
+        let u_pkt = build_udp_ip_packet(client_udp, udp_srv_addr, b"post-repin").unwrap();
+        write_tun_pkt(&client_tun, &u_pkt).await;
+        let u_resp = read_tun_pkt(&client_tun).await;
+        let parsed_u = parse_udp_packet(&u_resp).expect("post-repin UDP reply");
+        assert_eq!(parsed_u.payload, b"UDP:post-repin");
+
+        // 4. Hot re-pin #2: switch to dns3_tcp and verify TCP *:53 hijack
+        engine
+            .update_upstream(300, &dns3_tcp_addr.to_string(), true)
+            .expect("hot re-pin to dns3_tcp");
+
+        let tcp_client: SocketAddr = "192.168.43.80:57253".parse().unwrap();
+        let isn: u32 = 80_000;
+        let syn = make_ipv4_tcp_syn(tcp_client, external_dns, isn, Some(1460), 0x02, 0, &[]);
+        write_tun_pkt(&client_tun, &syn).await;
+        let syn_ack = read_tun_pkt(&client_tun).await;
+        let sa_ihl = ((syn_ack[0] & 0x0f) as usize) * 4;
+        let sa_tcp = &syn_ack[sa_ihl..];
+        let srv_isn = u32::from_be_bytes([sa_tcp[4], sa_tcp[5], sa_tcp[6], sa_tcp[7]]);
+
+        let psh_ack = make_ipv4_tcp_syn(
+            tcp_client,
+            external_dns,
+            isn + 1,
+            None,
+            0x18,
+            srv_isn + 1,
+            b"third",
+        );
+        write_tun_pkt(&client_tun, &psh_ack).await;
+
+        let mut got = Vec::new();
+        for _ in 0..6 {
+            let pkt = read_tun_pkt(&client_tun).await;
+            let ihl = ((pkt[0] & 0x0f) as usize) * 4;
+            let tlen = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
+            let tcp = &pkt[ihl..tlen];
+            let doff = ((tcp[12] >> 4) as usize) * 4;
+            if tlen > ihl + doff {
+                got.extend_from_slice(&tcp[doff..]);
+                if got == b"DNS3_TCP:third" {
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, b"DNS3_TCP:third");
+
+        // 5. Invalid DNS target must return Err without breaking engine
+        assert!(engine
+            .update_upstream(300, "invalid-dns-target", true)
+            .is_err());
+
+        // 6. Close gate again -> subsequent traffic dropped
+        engine
+            .update_upstream(0, &dns2_udp_addr.to_string(), false)
+            .expect("close gate again");
+        let dropped_before = engine.stats_snapshot().dropped_gate_packets;
+        let q3 = build_udp_ip_packet(client_dns, external_dns, b"after-close").unwrap();
+        write_tun_pkt(&client_tun, &q3).await;
+        for _ in 0..50 {
+            if engine.stats_snapshot().dropped_gate_packets > dropped_before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(engine.stats_snapshot().dropped_gate_packets > dropped_before);
+
+        // 7. Reopen gate with a new vpn_net_handle -> UDP DNS :53 recovers cleanly
+        engine
+            .update_upstream(400, &dns2_udp_addr.to_string(), true)
+            .expect("reopen gate after reconnect");
+        let q4 = build_udp_ip_packet(client_dns, external_dns, b"reopened").unwrap();
+        write_tun_pkt(&client_tun, &q4).await;
+        let mut reopened_payload = None;
+        for _ in 0..8 {
+            let pkt = read_tun_pkt(&client_tun).await;
+            if let Some(udp) = parse_udp_packet(&pkt) {
+                if udp.src == external_dns && udp.dst == client_dns {
+                    reopened_payload = Some(udp.payload.to_vec());
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            reopened_payload.as_deref(),
+            Some(&b"DNS2_UDP:reopened"[..]),
+            "dns2_udp reply after reopen"
+        );
+
+        engine.stop();
+    }
+
+    #[tokio::test]
+    async fn socks5_rfc1929_auth_success_and_rejection() {
+        let tcp_echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_echo_addr = tcp_echo.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = tcp_echo.accept().await {
+                let mut b = [0u8; 64];
+                if let Ok(n) = s.read(&mut b).await {
+                    let _ = s.write_all(&b[..n]).await;
+                }
+            }
+        });
+
+        let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = socks_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut c, _) = socks_listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut g = [0u8; 2];
+                    if c.read_exact(&mut g).await.is_err() {
+                        return;
+                    }
+                    let mut methods = vec![0u8; usize::from(g[1])];
+                    if c.read_exact(&mut methods).await.is_err() {
+                        return;
+                    }
+                    if !methods.contains(&0x02) {
+                        let _ = c.write_all(&[0x05, 0xff]).await;
+                        return;
+                    }
+                    c.write_all(&[0x05, 0x02]).await.unwrap();
+
+                    let mut hdr = [0u8; 2];
+                    c.read_exact(&mut hdr).await.unwrap();
+                    assert_eq!(hdr[0], 0x01);
+                    let mut user = vec![0u8; usize::from(hdr[1])];
+                    c.read_exact(&mut user).await.unwrap();
+                    let mut plen = [0u8; 1];
+                    c.read_exact(&mut plen).await.unwrap();
+                    let mut pass = vec![0u8; usize::from(plen[0])];
+                    c.read_exact(&mut pass).await.unwrap();
+
+                    if user == b"alice" && pass == b"secret123" {
+                        c.write_all(&[0x01, 0x00]).await.unwrap();
+                        let mut req = [0u8; 10];
+                        c.read_exact(&mut req).await.unwrap();
+                        let target_ip = Ipv4Addr::new(req[4], req[5], req[6], req[7]);
+                        let target_port = u16::from_be_bytes([req[8], req[9]]);
+                        let mut out = TcpStream::connect((target_ip, target_port)).await.unwrap();
+                        c.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                            .await
+                            .unwrap();
+                        let _ = tokio::io::copy_bidirectional(&mut c, &mut out).await;
+                    } else {
+                        let _ = c.write_all(&[0x01, 0x01]).await;
+                    }
+                });
+            }
+        });
+
+        // 1. Valid RFC 1929 credentials succeed
+        let ok_cfg = Socks5Config {
+            server_addr: socks_addr,
+            username: "alice".to_string(),
+            password: "secret123".to_string(),
+        };
+        let mut s = socks5_connect_tcp(&ok_cfg, &Socks5Target::Addr(tcp_echo_addr), 0)
+            .await
+            .expect("valid RFC 1929 auth must succeed");
+        s.write_all(b"rfc1929-ok").await.unwrap();
+        let mut echo = [0u8; 10];
+        s.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"rfc1929-ok");
+
+        // 2. Wrong password rejected with PermissionDenied
+        let bad_pass_cfg = Socks5Config {
+            server_addr: socks_addr,
+            username: "alice".to_string(),
+            password: "wrong".to_string(),
+        };
+        let err = socks5_connect_tcp(&bad_pass_cfg, &Socks5Target::Addr(tcp_echo_addr), 0)
+            .await
+            .expect_err("wrong RFC 1929 password must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // 3. No credentials offered when server requires 0x02 -> PermissionDenied (0xFF)
+        let no_auth_cfg = Socks5Config {
+            server_addr: socks_addr,
+            username: String::new(),
+            password: String::new(),
+        };
+        let err_no_auth = socks5_connect_tcp(&no_auth_cfg, &Socks5Target::Addr(tcp_echo_addr), 0)
+            .await
+            .expect_err("missing auth method must be rejected");
+        assert_eq!(err_no_auth.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn malformed_and_truncated_ip_packets_do_not_panic() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+
+        let mut truncated_mss_tcp = vec![0u8; 42];
+        truncated_mss_tcp[0] = 0x45;
+        truncated_mss_tcp[2..4].copy_from_slice(&42u16.to_be_bytes());
+        truncated_mss_tcp[9] = IPPROTO_TCP;
+        truncated_mss_tcp[32] = 6 << 4; // 24-byte TCP header (claims 4 bytes of options, only 2 exist)
+        truncated_mss_tcp[33] = 0x02; // SYN
+        truncated_mss_tcp[40] = 2; // MSS option kind
+        truncated_mss_tcp[41] = 4; // MSS option len, missing 2 value bytes
+
+        let mut bad_udp_len = vec![0u8; 28];
+        bad_udp_len[0] = 0x45;
+        bad_udp_len[2..4].copy_from_slice(&28u16.to_be_bytes());
+        bad_udp_len[9] = 17;
+        bad_udp_len[24..26].copy_from_slice(&9999u16.to_be_bytes());
+
+        let mut bad_ipv6_len = vec![0u8; 42];
+        bad_ipv6_len[0] = 0x60;
+        bad_ipv6_len[4..6].copy_from_slice(&65535u16.to_be_bytes());
+        bad_ipv6_len[6] = IPPROTO_TCP;
+
+        let malformed_samples: Vec<Vec<u8>> = vec![
+            vec![],
+            vec![0x00],
+            vec![0x45],
+            vec![0x60],
+            vec![0xff],
+            vec![0x45; 10],
+            vec![0x45; 19],
+            {
+                // IPv4 IHL < 5
+                let mut p = vec![0u8; 20];
+                p[0] = 0x42;
+                p
+            },
+            {
+                // IPv4 IHL = 15 (60 bytes) with only 20 bytes present
+                let mut p = vec![0u8; 20];
+                p[0] = 0x4f;
+                p[9] = IPPROTO_TCP;
+                p
+            },
+            {
+                // IPv4 total_len smaller than header
+                let mut p = vec![0u8; 24];
+                p[0] = 0x45;
+                p[2..4].copy_from_slice(&10u16.to_be_bytes());
+                p[9] = 17;
+                p
+            },
+            {
+                // IPv4 ICMP truncated header
+                let mut p = vec![0u8; 24];
+                p[0] = 0x45;
+                p[2..4].copy_from_slice(&24u16.to_be_bytes());
+                p[9] = IPPROTO_ICMP;
+                p[20] = 8;
+                p
+            },
+            {
+                // IPv4 TCP with data_offset = 0
+                let mut p = vec![0u8; 40];
+                p[0] = 0x45;
+                p[2..4].copy_from_slice(&40u16.to_be_bytes());
+                p[9] = IPPROTO_TCP;
+                p[32] = 0;
+                p
+            },
+            truncated_mss_tcp,
+            bad_udp_len,
+            vec![0x60; 20],
+            vec![0x60; 39],
+            bad_ipv6_len,
+            {
+                // IPv6 truncated ICMPv6
+                let mut p = vec![0u8; 42];
+                p[0] = 0x60;
+                p[4..6].copy_from_slice(&2u16.to_be_bytes());
+                p[6] = IPPROTO_ICMPV6;
+                p[40] = 128;
+                p
+            },
+        ];
+
+        // 1. Direct parser/handler resilience
+        let stats = SharedStats::new();
+        for pkt in &malformed_samples {
+            let mut copy = pkt.clone();
+            let _ = clamp_tcp_mss(&mut copy, 1400);
+            let _ = handle_icmp_packet(pkt, true, &stats);
+            let _ = check_mtu_and_build_ptb(pkt, 1400, TUN_ROUTER_IPV4, TUN_ROUTER_IPV6);
+            let _ = inspect_dot_853(pkt, true);
+            let _ = parse_udp_packet(pkt);
+        }
+
+        // 2. Live reactor resilience: feed all non-empty malformed frames, then confirm valid ICMP still succeeds
+        let (client_raw_fd, engine_tun_fd) = create_dgram_socketpair();
+        let client_tun =
+            unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(client_raw_fd)) }
+                .unwrap();
+
+        let cfg = DataplaneConfig {
+            tun_fd: engine_tun_fd,
+            mtu: 1400,
+            ipv6_enabled: true,
+            upstream_mode: "vpn".to_string(),
+            vpn_net_handle: 0,
+            dns_target: "127.0.0.1:53".to_string(),
+            block_dot_853: true,
+            udp_nat_mode: "eim".to_string(),
+            egress_gate_open: true,
+            socks5_addr: String::new(),
+            socks5_user: String::new(),
+            socks5_pass: String::new(),
+            fallback_enabled: false,
+            fallback_listen_addr: "127.0.0.1:0".to_string(),
+        };
+
+        let engine = DataplaneEngine::start(cfg).expect("start engine for fuzz resilience");
+        for pkt in &malformed_samples {
+            if !pkt.is_empty() {
+                write_tun_pkt(&client_tun, pkt).await;
+            }
+        }
+
+        let valid_ping = make_icmpv4_echo_request(
+            Ipv4Addr::new(192, 168, 43, 99),
+            Ipv4Addr::new(1, 1, 1, 1),
+            0x77,
+            3,
+            b"still-alive",
+        );
+        write_tun_pkt(&client_tun, &valid_ping).await;
+        let reply = read_tun_pkt(&client_tun).await;
+        assert_eq!(reply[8], 64);
+        assert_eq!(reply[20], 0);
+        assert_eq!(&reply[28..], b"still-alive");
+
+        engine.stop();
     }
 }

@@ -33,7 +33,7 @@ class BootReceiver : BroadcastReceiver() {
         HotspotQuickTileService.requestTileSync(appCtx)
 
         val canAttemptWarmup = ShizukuBridge.isPermissionGranted() ||
-            settings.privilegeMode == "root" ||
+            (settings.privilegeMode == "root" && PrivilegeCoordinator.wasRootGrantedBefore(appCtx)) ||
             (settings.coldStartNoWifi &&
                 VyspotStateStore.isAdbPaired(appCtx) &&
                 StealthDevOptions.hasWriteSecureSettings(appCtx))

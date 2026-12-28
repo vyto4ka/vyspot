@@ -24,6 +24,12 @@ abstract class VyspotPlatform {
 
   Future<bool> requestShizukuPermission();
 
+  Future<RootPermissionResult> requestRootPermission();
+
+  Future<NotificationPermissionResult> requestNotificationPermission();
+
+  Future<bool> openNotificationSettings();
+
   Future<bool> startWirelessAdbPairing();
 
   Future<bool> openWirelessDebuggingSettings();
@@ -171,6 +177,57 @@ class MethodChannelVyspotPlatform extends VyspotPlatform {
   @override
   Future<bool> requestShizukuPermission() =>
       _invokeBool('requestShizukuPermission');
+
+  @override
+  Future<RootPermissionResult> requestRootPermission() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'requestRootPermission',
+      );
+      if (raw == null) {
+        return const RootPermissionResult(ok: false, detail: '');
+      }
+      return RootPermissionResult.fromJson(<String, dynamic>{
+        for (final entry in raw.entries) entry.key.toString(): entry.value,
+      });
+    } on MissingPluginException {
+      return const RootPermissionResult(ok: false, detail: '');
+    } on PlatformException catch (e) {
+      return RootPermissionResult(ok: false, detail: e.message ?? e.code);
+    }
+  }
+
+  @override
+  Future<NotificationPermissionResult> requestNotificationPermission() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'requestNotificationPermission',
+      );
+      if (raw == null) {
+        return const NotificationPermissionResult(
+          granted: false,
+          permanentlyDenied: false,
+        );
+      }
+      return NotificationPermissionResult.fromJson(<String, dynamic>{
+        for (final entry in raw.entries) entry.key.toString(): entry.value,
+      });
+    } on MissingPluginException {
+      return const NotificationPermissionResult(
+        granted: false,
+        permanentlyDenied: false,
+      );
+    } on PlatformException {
+      return const NotificationPermissionResult(
+        granted: false,
+        permanentlyDenied: false,
+      );
+    }
+  }
+
+  @override
+  Future<bool> openNotificationSettings() =>
+      _invokeBool('openNotificationSettings');
 
   @override
   Future<bool> startWirelessAdbPairing() =>

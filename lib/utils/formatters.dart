@@ -109,11 +109,15 @@ class VyspotFormatters {
     if (s.errorCode.isNotEmpty || s.errorMessage.isNotEmpty) {
       buf.writeln('error: [${s.errorCode}] ${s.errorMessage}');
     }
+    final rootDetailPart = p.rootDetail.isNotEmpty
+        ? ', rootDetail=${p.rootDetail}'
+        : '';
     buf
       ..writeln(
         'privilege: source=${p.activeSource}, helperAlive=${p.helperAlive}, '
         'uid=${p.helperUid}, shizuku=${p.shizukuRunning}/${p.shizukuGranted}, '
         'adbPaired=${p.adbPaired}, writeSecure=${p.writeSecureGranted}, '
+        'rootAvail=${p.rootAvailable}, rootGranted=${p.rootGranted}$rootDetailPart, '
         'probe=${p.probeSupported} (${p.probeDetail})',
       )
       ..writeln(

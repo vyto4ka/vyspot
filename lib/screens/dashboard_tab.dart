@@ -10,12 +10,10 @@ import '../l10n/app_localizations.dart';
 import '../models/vyspot_models.dart';
 import '../providers/vyspot_providers.dart';
 import '../utils/formatters.dart';
+import '../widgets/notification_permission_dialog.dart';
 
 class DashboardTab extends ConsumerStatefulWidget {
-  const DashboardTab({
-    super.key,
-    required this.bottomClearance,
-  });
+  const DashboardTab({super.key, required this.bottomClearance});
 
   final double bottomClearance;
 
@@ -41,6 +39,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
   ValueListenable<TickerModeData>? _tickerMode;
   Timer? _waveSettleTimer;
   String _lastPhase = 'idle';
+  bool _requestingRoot = false;
 
   @override
   void initState() {
@@ -140,6 +139,56 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
     );
   }
 
+  Future<void> _handlePairWirelessAdb() async {
+    final l10n = AppLocalizations.of(context);
+    final granted = await ensureNotificationPermission(
+      context: context,
+      ref: ref,
+      contextReason: l10n.notifDialogReasonAdb,
+    );
+    if (!mounted || !granted) return;
+    await ref.read(appSnapshotProvider.notifier).startWirelessAdbPairing();
+  }
+
+  Future<void> _handleToggleSession() async {
+    final snapshot = ref.read(appSnapshotProvider);
+    final notifier = ref.read(appSnapshotProvider.notifier);
+    if (snapshot.session.isActive || snapshot.session.phase == 'starting') {
+      await notifier.stopSession();
+      return;
+    }
+    if (!snapshot.doctor.notificationsGranted) {
+      final l10n = AppLocalizations.of(context);
+      await showNotificationPermissionDialog(
+        context: context,
+        ref: ref,
+        contextReason: l10n.notifDialogReasonSession,
+      );
+      if (!mounted) return;
+    }
+    await notifier.startSession();
+  }
+
+  Future<void> _handleConnectRoot() async {
+    if (_requestingRoot) return;
+    setState(() => _requestingRoot = true);
+    final snack = AppSnack.of(context);
+    final l10n = AppLocalizations.of(context);
+    final result = await ref
+        .read(appSnapshotProvider.notifier)
+        .requestRootPermission();
+    if (!mounted) return;
+    setState(() => _requestingRoot = false);
+    final message = result.ok
+        ? (result.detail.isNotEmpty
+              ? l10n.rootGrantedToast(result.detail)
+              : l10n.rootGrantedShort)
+        : (result.detail.isNotEmpty
+              ? l10n.rootDeniedToast(result.detail)
+              : l10n.rootDeniedShort);
+    snack.showSnackBar(SnackBar(content: Text(message)), replace: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -153,13 +202,12 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
     final session = snapshot.session;
     final upstream = snapshot.upstream;
     final privilege = snapshot.privilege;
+    final doctor = snapshot.doctor;
     final settings = snapshot.settings;
 
-    _syncAnimationState(
-      phase: session.phase,
-      isForeground: isForeground,
-    );
+    _syncAnimationState(phase: session.phase, isForeground: isForeground);
 
+    final showNotificationsBanner = !doctor.notificationsGranted;
     final showSplitWarning =
         upstream.splitExcludedWarning ||
         session.errorCode == 'ERR_KEQDROID_SPLIT_EXCLUDED';
@@ -180,6 +228,21 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
         widget.bottomClearance,
       ),
       children: <Widget>[
+        if (showNotificationsBanner) ...<Widget>[
+          ExpressiveNotice(
+            color: AppTheme.orange(context),
+            outlined: true,
+            icon: Icons.notifications_off_outlined,
+            text: l10n.noticeNotificationsDisabled,
+            action: _CompactNoticeButton(
+              label: l10n.actionAllowNotifications,
+              onPressed: () => unawaited(
+                showNotificationPermissionDialog(context: context, ref: ref),
+              ),
+            ),
+          ),
+          const SizedBox(height: ExpressiveSpacing.medium),
+        ],
         if (showSplitWarning) ...<Widget>[
           ExpressiveNotice(
             color: AppTheme.orange(context),
@@ -198,8 +261,10 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
             privilege: privilege,
             settings: settings,
             l10n: l10n,
+            requestingRoot: _requestingRoot,
             onConnectShizuku: notifier.requestShizukuPermission,
-            onPairAdb: notifier.startWirelessAdbPairing,
+            onConnectRoot: () => unawaited(_handleConnectRoot()),
+            onPairAdb: () => unawaited(_handlePairWirelessAdb()),
             onOpenWirelessDebug: notifier.openWirelessDebuggingSettings,
             onSwitchFallback: () => notifier.updateSettings(
               settings.copyWith(upstreamMode: 'fallback_only'),
@@ -241,7 +306,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
           liquidPhase: _liquidPhaseFor(session.phase),
           levels: _waveLevels,
           l10n: l10n,
-          onToggle: notifier.toggleSession,
+          onToggle: () => unawaited(_handleToggleSession()),
         ),
         const SizedBox(height: ExpressiveSpacing.medium),
         StatStrip(
@@ -250,19 +315,13 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
             StatMetric(
               icon: Icons.south_rounded,
               label: l10n.metricDownload,
-              value: VyspotFormatters.formatSpeed(
-                session.rxBps,
-                russian: isRu,
-              ),
+              value: VyspotFormatters.formatSpeed(session.rxBps, russian: isRu),
               template: isRu ? '999.9 МБ/с' : '999.9 MB/s',
             ),
             StatMetric(
               icon: Icons.north_rounded,
               label: l10n.metricUpload,
-              value: VyspotFormatters.formatSpeed(
-                session.txBps,
-                russian: isRu,
-              ),
+              value: VyspotFormatters.formatSpeed(session.txBps, russian: isRu),
               template: isRu ? '999.9 МБ/с' : '999.9 MB/s',
             ),
             StatMetric(
@@ -333,10 +392,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
 }
 
 class _CompactNoticeButton extends StatelessWidget {
-  const _CompactNoticeButton({
-    required this.label,
-    required this.onPressed,
-  });
+  const _CompactNoticeButton({required this.label, required this.onPressed});
 
   final String label;
   final VoidCallback onPressed;
@@ -365,7 +421,9 @@ class _PrivilegeQuickCard extends StatelessWidget {
     required this.privilege,
     required this.settings,
     required this.l10n,
+    required this.requestingRoot,
     required this.onConnectShizuku,
+    required this.onConnectRoot,
     required this.onPairAdb,
     required this.onOpenWirelessDebug,
     required this.onSwitchFallback,
@@ -374,7 +432,9 @@ class _PrivilegeQuickCard extends StatelessWidget {
   final PrivilegeState privilege;
   final VyspotSettings settings;
   final AppLocalizations l10n;
+  final bool requestingRoot;
   final VoidCallback onConnectShizuku;
+  final VoidCallback onConnectRoot;
   final VoidCallback onPairAdb;
   final VoidCallback onOpenWirelessDebug;
   final VoidCallback onSwitchFallback;
@@ -383,12 +443,18 @@ class _PrivilegeQuickCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final showRootButton =
+        (settings.privilegeMode == 'root' || privilege.rootAvailable) &&
+        !(privilege.helperAlive && privilege.helperUid == 0);
+    final rootPrimary =
+        showRootButton &&
+        (settings.privilegeMode == 'root' || !privilege.shizukuRunning);
 
     return ExpressiveCard(
       padding: const EdgeInsets.all(ExpressiveSpacing.large),
       corner: ExpressiveShape.largeIncreased,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Row(
             children: <Widget>[
@@ -418,22 +484,45 @@ class _PrivilegeQuickCard extends StatelessWidget {
                 ? l10n.privilegeSetupPairing
                 : l10n.privilegeSetupBody,
           ),
+          if (privilege.rootDetail.isNotEmpty) ...<Widget>[
+            const SizedBox(height: ExpressiveSpacing.small),
+            ExpressiveNotice(
+              color: privilege.rootGranted
+                  ? AppTheme.green(context)
+                  : AppTheme.orange(context),
+              outlined: !privilege.rootGranted,
+              icon: privilege.rootGranted
+                  ? Icons.check_circle_outline_rounded
+                  : Icons.warning_amber_rounded,
+              text: privilege.rootDetail,
+            ),
+          ],
           const SizedBox(height: ExpressiveSpacing.medium),
           Wrap(
             spacing: ExpressiveSpacing.small,
             runSpacing: ExpressiveSpacing.small,
             children: <Widget>[
+              if (showRootButton)
+                _QuickSetupChipButton(
+                  icon: Icons.admin_panel_settings_rounded,
+                  label: requestingRoot
+                      ? l10n.rootRequestingLabel
+                      : l10n.actionConnectRoot,
+                  primary: rootPrimary,
+                  loading: requestingRoot,
+                  onPressed: requestingRoot ? null : onConnectRoot,
+                ),
               if (privilege.shizukuRunning)
                 _QuickSetupChipButton(
                   icon: Icons.bolt_rounded,
                   label: l10n.actionConnectShizuku,
-                  primary: true,
+                  primary: !rootPrimary,
                   onPressed: onConnectShizuku,
                 ),
               _QuickSetupChipButton(
                 icon: Icons.wifi_protected_setup_rounded,
                 label: l10n.actionPairWirelessAdb,
-                primary: !privilege.shizukuRunning,
+                primary: !privilege.shizukuRunning && !rootPrimary,
                 onPressed: onPairAdb,
               ),
               _QuickSetupChipButton(
@@ -460,26 +549,30 @@ class _QuickSetupChipButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.primary = false,
+    this.loading = false,
   });
 
   final IconData icon;
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool primary;
+  final bool loading;
 
   @override
   Widget build(BuildContext context) {
     final child = Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Icon(icon, size: ExpressiveIconSize.inline),
+        if (loading)
+          const SizedBox.square(
+            dimension: ExpressiveIconSize.inline,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        else
+          Icon(icon, size: ExpressiveIconSize.inline),
         const SizedBox(width: ExpressiveSpacing.small),
         Flexible(
-          child: Text(
-            label,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+          child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
         ),
       ],
     );
@@ -552,8 +645,7 @@ class _SessionHeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final activeOrStarting =
-        session.isActive || session.phase == 'starting';
+    final activeOrStarting = session.isActive || session.phase == 'starting';
     final waveColor = session.phase == 'error' ? scheme.error : scheme.primary;
     final buttonBg = activeOrStarting
         ? scheme.primary

@@ -1,16 +1,34 @@
-# vyspot
+<p align="center">
+  <img src="docs/images/icon.png" alt="vyspot icon" width="120" />
+</p>
 
-Прозрачная раздача VPN без root-прав на Android через штатную точку доступа Wi-Fi, USB-модем (RNDIS / NCM) и USB-C Ethernet с маршрутизацией трафика в [Lemonochka/keqdroid](https://github.com/Lemonochka/keqdroid) или любой системный `VpnService` и нормализацией `TTL = 64` (`HLIM = 64`).
+<h1 align="center">vyspot</h1>
+
+<p align="center">
+  Прозрачная раздача VPN без root-прав на Android через штатную точку доступа Wi-Fi, USB-модем (RNDIS / NCM) и USB-C Ethernet с маршрутизацией трафика в <a href="https://github.com/Lemonochka/keqdroid">Lemonochka/keqdroid</a> или любой системный <code>VpnService</code> и нормализацией <code>TTL = 64</code> (<code>HLIM = 64</code>).
+</p>
+
+<p align="center">
+  <a href="https://github.com/vyto4ka/vyspot/actions/workflows/ci.yml"><img src="https://github.com/vyto4ka/vyspot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/vyto4ka/vyspot/releases/latest"><img src="https://img.shields.io/github/v/release/vyto4ka/vyspot?label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/vyto4ka/vyspot/releases/tag/nightly"><img src="https://img.shields.io/badge/nightly-pre--release-orange" alt="Nightly" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0" /></a>
+</p>
 
 ## Скачать
 
-Готовые APK публикуются в разделе **[Релизы (Releases)](https://github.com/vyto4ka/vyspot/releases)** (последняя сборка — **[Latest Release](https://github.com/vyto4ka/vyspot/releases/latest)**):
+Готовые сборки публикуются в разделе **[Релизы (Releases)](https://github.com/vyto4ka/vyspot/releases)** в двух каналах:
 
-- `vyspot-<version>-arm64-v8a.apk` — для большинства современных 64-битных Android-устройств;
+- **Стабильные релизы (`vX.Y.Z`)** — **[Latest Release](https://github.com/vyto4ka/vyspot/releases/latest)**: выпускаются вручную по мере накопления изменений с подробным описанием из [CHANGELOG.md](CHANGELOG.md).
+- **Ночные сборки (`nightly`)** — **[Nightly Pre-Release](https://github.com/vyto4ka/vyspot/releases/tag/nightly)**: обновляемая rolling-сборка на каждый кодовый коммит в ветку `main` со списком коммитов с последнего стабильного релиза (помечена как `pre-release` и не перекрывает `Latest Release`).
+
+Состав файлов в каждом релизе:
+
+- `vyspot-<version>-arm64-v8a.apk` — для большинства современных 64-битных Android-устройств (рекомендуется);
 - `vyspot-<version>-armeabi-v7a.apk` — для старых и бюджетных устройств с 32-битным Android;
 - `SHA256SUMS.txt` — контрольные суммы файлов релиза.
 
-> Предварительные сборки `0.0.x` пока подписываются стандартным debug-ключом Android SDK без релизного keystore (при переходе на боевую подпись потребуется переустановка поверх тестовой версии).
+> Предварительные сборки `0.0.x` (и `nightly`) без настроенного релизного keystore подписываются стандартным debug-ключом Android SDK — при переходе на боевую подпись потребуется переустановка поверх тестовой версии.
 
 ## Как это работает
 
@@ -45,10 +63,11 @@
 
 ## Локальная сборка и тесты
 
-Требования: Flutter `3.47+`, JDK `21`, Android SDK (`platforms;android-36`, `build-tools;35.0.0`, `ndk;28.2.13676358`, `cmake;3.22.1`), Rust `stable` с таргетами `aarch64-linux-android` и `armv7-linux-androideabi`, `cargo-ndk`.
+Требования: Flutter `3.50+`, JDK `21`, Android SDK (`platforms;android-36`, `build-tools;35.0.0`, `ndk;28.2.13676358`, `cmake;3.22.1`), Rust `stable` с таргетами `aarch64-linux-android` и `armv7-linux-androideabi`, `cargo-ndk`.
 
 ```bash
 # 1. Тесты и кросс-сборка Rust Dataplane
+cargo fmt --manifest-path rust/vyspot-dataplane/Cargo.toml --check
 cargo test --manifest-path rust/vyspot-dataplane/Cargo.toml
 cargo clippy --manifest-path rust/vyspot-dataplane/Cargo.toml --all-targets -- -D warnings
 bash tool/build_rust_android.sh all
@@ -58,17 +77,44 @@ bash tool/build_helper_dex.sh
 
 # 3. Проверка и тесты Flutter + kequi
 flutter pub get
+dart format --output=none --set-exit-if-changed lib test packages/kequi/lib packages/kequi/test
 flutter analyze --no-fatal-infos
 flutter test
 flutter test packages/kequi
 
-# 4. Unit-тесты Android-слоя и сборка раздельных APK по архитектурам
+# 4. Unit-тесты Android-слоя и сборка сжатых APK по архитектурам
 ./android/gradlew -p android :app:testDebugUnitTest
-flutter build apk --release --target-platform android-arm64
-flutter build apk --release --target-platform android-arm
+bash tool/shrink_apk.sh arm64-v8a dist/vyspot-arm64-v8a.apk
+bash tool/shrink_apk.sh armeabi-v7a dist/vyspot-armeabi-v7a.apk
 ```
 
-При отсутствии `android/key.properties` сборка `--release` автоматически использует стандартный локальный `debug`-ключ Android SDK, чтобы готовые APK сразу устанавливались на устройство.
+Для релизной подписи скопируйте [android/key.properties.example](android/key.properties.example) в `android/key.properties`. При его отсутствии сборка `--release` автоматически использует стандартный локальный `debug`-ключ Android SDK, чтобы готовые APK сразу устанавливались на устройство.
+
+## Выпуск релиза из CLI
+
+Стабильные релизы (`vX.Y.Z`) отделены от rolling-сборок `nightly` и запускаются одной командой после подготовки коммита:
+
+```bash
+# 1. Обновить pubspec.yaml, перенести [Unreleased] в CHANGELOG.md и создать fastlane-ченджлоги
+bash tool/release/prepare_release.sh 0.0.4
+
+# 2. Проверить/дополнить описания (включая en-US) и закоммитить подготовку в main
+git add pubspec.yaml CHANGELOG.md fastlane/metadata/android/ru-RU/changelogs/ fastlane/metadata/android/en-US/changelogs/
+git commit -m "Подготовка релиза v0.0.4"
+git push origin main
+
+# 3. Проверить готовность и запустить сборку релиза (создаст и отправит аннотированный тег v0.0.4)
+bash tool/release/publish_release.sh --dry-run
+bash tool/release/publish_release.sh
+```
+
+Флаги `publish_release.sh`: `--dry-run` (только проверки без изменений), `--push-main` (предварительно запушить локальный `main`), `--dispatch` (запуск `release.yml` через `gh workflow run`), `--prerelease` (пометить релиз как pre-release).
+
+## Документация и сообщество
+
+- [История изменений (CHANGELOG.md)](CHANGELOG.md)
+- [Руководство контрибьютора (CONTRIBUTING.md)](CONTRIBUTING.md)
+- [Политика безопасности (SECURITY.md)](SECURITY.md)
 
 ## Лицензия
 

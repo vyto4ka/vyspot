@@ -199,7 +199,12 @@ pub async fn connect_tcp(
         Ok::<(), io::Error>(())
     })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 CONNECT handshake timed out"))??;
+    .map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "SOCKS5 CONNECT handshake timed out",
+        )
+    })??;
 
     Ok(stream)
 }

@@ -22,6 +22,8 @@ public final class HelperUnitTest {
         testPackageNameValidatorAndInjectionDefense();
         testNeighborTableIpNeighAndArpFiltering();
         testDumpsysVpnOwnerParser();
+        testValidIfaceNameAndSupportedTetherTypes();
+        testShellExecRunAndCapture();
 
         System.out.println("HelperUnitTest: ALL " + passedTests + " test suites passed.");
     }
@@ -293,6 +295,76 @@ public final class HelperUnitTest {
         assert "".equals(owner4) : "Expected empty owner when VPN is disconnected, got: " + owner4;
         assert "".equals(TetheringController.parseVpnOwnerFromDumpsys(""));
         assert "".equals(TetheringController.parseVpnOwnerFromDumpsys(null));
+        passedTests++;
+    }
+
+    private static void testValidIfaceNameAndSupportedTetherTypes() {
+        assert TestNetworkController.isValidIfaceName("testtun0");
+        assert TestNetworkController.isValidIfaceName("vyspot_0");
+        assert TestNetworkController.isValidIfaceName("eth0.10");
+        assert TestNetworkController.isValidIfaceName("rmnet-data0");
+
+        String[] badIfaces = {
+                null,
+                "",
+                "a_very_long_interface_name_exceeding_32_chars",
+                "wlan 0",
+                "wlan0;id",
+                "../eth0",
+                "wlan0\nid",
+                "tun0$1",
+                "eth0/1"
+        };
+        for (String bad : badIfaces) {
+            assert !TestNetworkController.isValidIfaceName(bad) : "Should reject invalid iface: " + bad;
+        }
+
+        assert TetheringController.isSupportedTetherType(HelperProtocol.TETHERING_WIFI);
+        assert TetheringController.isSupportedTetherType(HelperProtocol.TETHERING_USB);
+        assert TetheringController.isSupportedTetherType(HelperProtocol.TETHERING_ETHERNET);
+
+        assert !TetheringController.isSupportedTetherType(HelperProtocol.TETHERING_STOP_ALL);
+        assert !TetheringController.isSupportedTetherType(2);
+        assert !TetheringController.isSupportedTetherType(3);
+        assert !TetheringController.isSupportedTetherType(4);
+        assert !TetheringController.isSupportedTetherType(99);
+        passedTests++;
+    }
+
+    private static void testShellExecRunAndCapture() {
+        ShellExec.ExecResult emptyRes = ShellExec.run(1000);
+        assert emptyRes.exitCode == -1;
+        assert !emptyRes.isSuccess();
+
+        ShellExec.ExecResult okRes = ShellExec.run(
+                2000, "sh", "-c", "printf 'hello_out'; printf 'hello_err' >&2"
+        );
+        assert okRes.exitCode == 0 : "Expected exitCode=0, got " + okRes.exitCode;
+        assert okRes.isSuccess();
+        assert "hello_out".equals(okRes.stdout) : "Unexpected stdout: " + okRes.stdout;
+        assert "hello_err".equals(okRes.stderr) : "Unexpected stderr: " + okRes.stderr;
+        assert "hello_err | hello_out".equals(okRes.combinedSummary());
+
+        ShellExec.ExecResult failRes = ShellExec.run(
+                2000, "sh", "-c", "printf 'boom' >&2; exit 42"
+        );
+        assert failRes.exitCode == 42 : "Expected exitCode=42, got " + failRes.exitCode;
+        assert !failRes.isSuccess();
+        assert "boom".equals(failRes.stderr);
+        assert "boom".equals(failRes.combinedSummary());
+
+        ShellExec.ExecResult missingRes = ShellExec.run(
+                2000, "/nonexistent/vyspot_missing_binary_12345"
+        );
+        assert missingRes.exitCode == -4 : "Expected exitCode=-4, got " + missingRes.exitCode;
+        assert !missingRes.isSuccess();
+
+        ShellExec.ExecResult timeoutRes = ShellExec.run(
+                150, "sh", "-c", "sleep 2"
+        );
+        assert timeoutRes.exitCode == -2 : "Expected exitCode=-2 on timeout, got " + timeoutRes.exitCode;
+        assert !timeoutRes.isSuccess();
+        assert timeoutRes.stderr.contains("timeout");
         passedTests++;
     }
 

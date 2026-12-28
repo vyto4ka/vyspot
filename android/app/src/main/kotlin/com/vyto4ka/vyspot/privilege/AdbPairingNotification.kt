@@ -10,6 +10,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.vyto4ka.vyspot.R
 import com.vyto4ka.vyspot.service.VyspotStateStore
@@ -183,7 +184,20 @@ object AdbPairingNotification {
         }
     }
 
+    private fun canPostNotifications(context: Context, kind: String): Boolean {
+        val enabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
+        if (!enabled) {
+            VyspotStateStore.log(
+                "Skipping ADB $kind notification: notifications are disabled for vyspot in Android settings",
+            )
+        }
+        return enabled
+    }
+
     private fun postPinPromptNotification(context: Context, title: String, text: String) {
+        if (!canPostNotifications(context, "pairing PIN prompt")) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val remoteInput = RemoteInput.Builder(KEY_REMOTE_INPUT_PIN)
             .setLabel(context.getString(R.string.notif_adb_input_hint))
@@ -225,6 +239,7 @@ object AdbPairingNotification {
     }
 
     private fun postStatusNotification(context: Context, text: String, ongoing: Boolean) {
+        if (!canPostNotifications(context, "pairing status")) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)

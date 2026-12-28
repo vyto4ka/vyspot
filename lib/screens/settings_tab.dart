@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,12 +10,10 @@ import '../l10n/app_localizations.dart';
 import '../models/vyspot_models.dart';
 import '../providers/vyspot_providers.dart';
 import '../utils/formatters.dart';
+import '../widgets/notification_permission_dialog.dart';
 
 class SettingsTab extends ConsumerStatefulWidget {
-  const SettingsTab({
-    super.key,
-    required this.bottomClearance,
-  });
+  const SettingsTab({super.key, required this.bottomClearance});
 
   final double bottomClearance;
 
@@ -28,6 +28,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
   ];
 
   bool _socks5Expanded = false;
+  bool _requestingRoot = false;
 
   void _openLogsSheet(BuildContext context) {
     showModalBottomSheet<void>(
@@ -36,6 +37,53 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       useSafeArea: true,
       builder: (_) => const _DiagnosticsLogSheet(),
     );
+  }
+
+  Future<void> _handlePairWirelessAdb() async {
+    final l10n = AppLocalizations.of(context);
+    final granted = await ensureNotificationPermission(
+      context: context,
+      ref: ref,
+      contextReason: l10n.notifDialogReasonAdb,
+    );
+    if (!mounted || !granted) return;
+    await ref.read(appSnapshotProvider.notifier).startWirelessAdbPairing();
+  }
+
+  Future<void> _handleRequestRoot() async {
+    if (_requestingRoot) return;
+    setState(() => _requestingRoot = true);
+    final snack = AppSnack.of(context);
+    final l10n = AppLocalizations.of(context);
+    final result = await ref
+        .read(appSnapshotProvider.notifier)
+        .requestRootPermission();
+    if (!mounted) return;
+    setState(() => _requestingRoot = false);
+    final message = result.ok
+        ? (result.detail.isNotEmpty
+              ? l10n.rootGrantedToast(result.detail)
+              : l10n.rootGrantedShort)
+        : (result.detail.isNotEmpty
+              ? l10n.rootDeniedToast(result.detail)
+              : l10n.rootDeniedShort);
+    snack.showSnackBar(SnackBar(content: Text(message)), replace: true);
+  }
+
+  String _rootTileSubtitle(PrivilegeState privilege, AppLocalizations l10n) {
+    if (_requestingRoot) {
+      return l10n.rootRequestingLabel;
+    }
+    if (privilege.rootDetail.isNotEmpty) {
+      return privilege.rootDetail;
+    }
+    if (privilege.rootGranted) {
+      return l10n.rootStatusGranted;
+    }
+    if (privilege.rootAvailable) {
+      return l10n.rootStatusAvailable;
+    }
+    return l10n.requestRootTileSubtitle;
   }
 
   String _themeLabel(String id, AppLocalizations l10n) => switch (id) {
@@ -138,13 +186,12 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               title: l10n.killSwitchTitle,
               subtitle: l10n.killSwitchSubtitle,
               value: settings.killSwitch,
-              onChanged: (value) => notifier.updateSettings(
-                settings.copyWith(killSwitch: value),
-              ),
+              onChanged: (value) =>
+                  notifier.updateSettings(settings.copyWith(killSwitch: value)),
             ),
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.graceWindowTitle,
@@ -172,7 +219,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             ),
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.mtuModeTitle,
@@ -241,9 +288,8 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               title: l10n.allowIpv6Title,
               subtitle: l10n.allowIpv6Subtitle,
               value: settings.allowIpv6,
-              onChanged: (value) => notifier.updateSettings(
-                settings.copyWith(allowIpv6: value),
-              ),
+              onChanged: (value) =>
+                  notifier.updateSettings(settings.copyWith(allowIpv6: value)),
             ),
             ExpressiveGroupTile(
               child: _InlineNumberSetting(
@@ -269,7 +315,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           children: <Widget>[
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.customDnsTitle,
@@ -311,9 +357,8 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               title: l10n.udpNatEim,
               subtitle: l10n.udpNatModeTitle,
               selected: settings.udpNatMode == 'eim',
-              onTap: () => notifier.updateSettings(
-                settings.copyWith(udpNatMode: 'eim'),
-              ),
+              onTap: () =>
+                  notifier.updateSettings(settings.copyWith(udpNatMode: 'eim')),
             ),
             ExpressiveActionTile(
               icon: Icons.filter_alt_outlined,
@@ -336,7 +381,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           children: <Widget>[
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.privilegeModeTitle,
@@ -365,20 +410,76 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                         label: l10n.privilegeModeRoot,
                       ),
                     ],
-                    onChanged: (mode) => notifier.updateSettings(
-                      settings.copyWith(privilegeMode: mode),
-                    ),
+                    onChanged: (mode) {
+                      unawaited(
+                        notifier.updateSettings(
+                          settings.copyWith(privilegeMode: mode),
+                        ),
+                      );
+                      if (mode == 'root' &&
+                          !(privilege.helperAlive &&
+                              privilege.helperUid == 0)) {
+                        unawaited(_handleRequestRoot());
+                      }
+                    },
                   ),
                 ],
               ),
             ),
+            if (_requestingRoot)
+              ExpressiveGroupTile(
+                child: Row(
+                  children: <Widget>[
+                    const ExpressiveIconBadge(
+                      icon: Icons.admin_panel_settings_rounded,
+                      accent: ExpressiveAccent.primary,
+                    ),
+                    const SizedBox(width: ExpressiveSpacing.large),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            l10n.requestRootTileTitle,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          Text(
+                            l10n.rootRequestingLabel,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: ExpressiveSpacing.small),
+                    const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ExpressiveActionTile(
+                icon: Icons.admin_panel_settings_rounded,
+                title: l10n.requestRootTileTitle,
+                subtitle: _rootTileSubtitle(privilege, l10n),
+                selected: privilege.rootGranted,
+                onTap: () => unawaited(_handleRequestRoot()),
+              ),
             ExpressiveActionTile(
               icon: Icons.wifi_protected_setup_rounded,
               title: l10n.pairAdbTileTitle,
               subtitle: privilege.pairingInProgress
                   ? l10n.privilegeSetupPairing
                   : l10n.pairAdbTileSubtitle,
-              onTap: notifier.startWirelessAdbPairing,
+              onTap: () => unawaited(_handlePairWirelessAdb()),
             ),
             ExpressiveActionTile(
               icon: Icons.developer_mode_rounded,
@@ -432,6 +533,23 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         ),
         ExpressiveGroup(
           children: <Widget>[
+            _DoctorRowTile(
+              icon: Icons.notifications_outlined,
+              title: l10n.doctorNotifications,
+              ok: doctor.notificationsGranted,
+              statusText: doctor.notificationsGranted
+                  ? l10n.doctorOk
+                  : l10n.doctorNeedsAttention,
+              fixLabel: l10n.actionAllowNotifications,
+              onFix: doctor.notificationsGranted
+                  ? null
+                  : () => unawaited(
+                      showNotificationPermissionDialog(
+                        context: context,
+                        ref: ref,
+                      ),
+                    ),
+            ),
             _DoctorRowTile(
               icon: Icons.battery_charging_full_rounded,
               title: l10n.doctorVyspotBattery,
@@ -497,7 +615,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           children: <Widget>[
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.themePresetTitle,
@@ -535,7 +653,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             ),
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.fontFamilyTitle,
@@ -563,7 +681,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             ),
             ExpressiveGroupTile(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Text(
                     l10n.languageTitle,
@@ -622,7 +740,7 @@ class _Socks5FieldsEditor extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _SyncedTextField(
           value: settings.socks5Host,
@@ -693,10 +811,7 @@ class _InlineNumberSetting extends StatelessWidget {
 
     return Row(
       children: <Widget>[
-        ExpressiveIconBadge(
-          icon: icon,
-          accent: ExpressiveAccent.secondary,
-        ),
+        ExpressiveIconBadge(icon: icon, accent: ExpressiveAccent.secondary),
         const SizedBox(width: ExpressiveSpacing.medium),
         Expanded(
           child: Text(
@@ -834,9 +949,7 @@ class _DoctorRowTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final statusColor = ok
-        ? AppTheme.green(context)
-        : AppTheme.orange(context);
+    final statusColor = ok ? AppTheme.green(context) : AppTheme.orange(context);
 
     return ExpressiveGroupTile(
       onTap: onFix,
@@ -915,9 +1028,7 @@ class _ThemePresetChip extends StatelessWidget {
     final bg = selected
         ? scheme.secondaryContainer
         : scheme.surfaceContainerHighest;
-    final fg = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
+    final fg = selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant;
 
     return Material(
       color: bg,
@@ -935,10 +1046,7 @@ class _ThemePresetChip extends StatelessWidget {
               Container(
                 width: 12,
                 height: 12,
-                decoration: BoxDecoration(
-                  color: color,
-                  shape: BoxShape.circle,
-                ),
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
               ),
               const SizedBox(width: ExpressiveSpacing.small),
               Flexible(

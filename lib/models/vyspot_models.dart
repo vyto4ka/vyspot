@@ -330,6 +330,8 @@ class PrivilegeState {
     this.pairingInProgress = false,
     this.writeSecureGranted = false,
     this.rootAvailable = false,
+    this.rootGranted = false,
+    this.rootDetail = '',
     this.probeSupported = false,
     this.probeDetail = '',
   });
@@ -345,6 +347,8 @@ class PrivilegeState {
       pairingInProgress: _asBool(json['pairingInProgress'], false),
       writeSecureGranted: _asBool(json['writeSecureGranted'], false),
       rootAvailable: _asBool(json['rootAvailable'], false),
+      rootGranted: _asBool(json['rootGranted'], false),
+      rootDetail: _asString(json['rootDetail'], ''),
       probeSupported: _asBool(json['probeSupported'], false),
       probeDetail: _asString(json['probeDetail'], ''),
     );
@@ -359,6 +363,8 @@ class PrivilegeState {
   final bool pairingInProgress;
   final bool writeSecureGranted;
   final bool rootAvailable;
+  final bool rootGranted;
+  final String rootDetail;
   final bool probeSupported;
   final String probeDetail;
 
@@ -372,6 +378,8 @@ class PrivilegeState {
     'pairingInProgress': pairingInProgress,
     'writeSecureGranted': writeSecureGranted,
     'rootAvailable': rootAvailable,
+    'rootGranted': rootGranted,
+    'rootDetail': rootDetail,
     'probeSupported': probeSupported,
     'probeDetail': probeDetail,
   };
@@ -386,6 +394,8 @@ class PrivilegeState {
     bool? pairingInProgress,
     bool? writeSecureGranted,
     bool? rootAvailable,
+    bool? rootGranted,
+    String? rootDetail,
     bool? probeSupported,
     String? probeDetail,
   }) {
@@ -399,6 +409,8 @@ class PrivilegeState {
       pairingInProgress: pairingInProgress ?? this.pairingInProgress,
       writeSecureGranted: writeSecureGranted ?? this.writeSecureGranted,
       rootAvailable: rootAvailable ?? this.rootAvailable,
+      rootGranted: rootGranted ?? this.rootGranted,
+      rootDetail: rootDetail ?? this.rootDetail,
       probeSupported: probeSupported ?? this.probeSupported,
       probeDetail: probeDetail ?? this.probeDetail,
     );
@@ -417,6 +429,8 @@ class PrivilegeState {
           pairingInProgress == other.pairingInProgress &&
           writeSecureGranted == other.writeSecureGranted &&
           rootAvailable == other.rootAvailable &&
+          rootGranted == other.rootGranted &&
+          rootDetail == other.rootDetail &&
           probeSupported == other.probeSupported &&
           probeDetail == other.probeDetail;
 
@@ -431,6 +445,8 @@ class PrivilegeState {
     pairingInProgress,
     writeSecureGranted,
     rootAvailable,
+    rootGranted,
+    rootDetail,
     probeSupported,
     probeDetail,
   );
@@ -902,4 +918,65 @@ class AppSnapshot {
     settings,
     Object.hashAll(logs),
   );
+}
+
+@immutable
+class NotificationPermissionResult {
+  const NotificationPermissionResult({
+    required this.granted,
+    required this.permanentlyDenied,
+  });
+
+  factory NotificationPermissionResult.fromJson(Map<String, dynamic> json) {
+    return NotificationPermissionResult(
+      granted: _asBool(json['granted'], false),
+      permanentlyDenied: _asBool(json['permanentlyDenied'], false),
+    );
+  }
+
+  final bool granted;
+  final bool permanentlyDenied;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'granted': granted,
+    'permanentlyDenied': permanentlyDenied,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NotificationPermissionResult &&
+          granted == other.granted &&
+          permanentlyDenied == other.permanentlyDenied;
+
+  @override
+  int get hashCode => Object.hash(granted, permanentlyDenied);
+}
+
+@immutable
+class RootPermissionResult {
+  const RootPermissionResult({required this.ok, required this.detail});
+
+  factory RootPermissionResult.fromJson(Map<String, dynamic> json) {
+    return RootPermissionResult(
+      ok: _asBool(json['ok'], false),
+      detail: _asString(json['detail'], ''),
+    );
+  }
+
+  final bool ok;
+  final String detail;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'ok': ok,
+    'detail': detail,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RootPermissionResult && ok == other.ok && detail == other.detail;
+
+  @override
+  int get hashCode => Object.hash(ok, detail);
 }

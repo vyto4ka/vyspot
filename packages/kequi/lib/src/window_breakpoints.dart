@@ -9,6 +9,5 @@ abstract final class WindowBreakpoints {
 
   // по ширине окна: разделённый экран и складной телефон меняют класс так же, как поворот
   static bool isExpandedMobile(BuildContext context) =>
-      !KequiPlatform.isDesktop &&
-      MediaQuery.sizeOf(context).width >= expanded;
+      !KequiPlatform.isDesktop && MediaQuery.sizeOf(context).width >= expanded;
 }

@@ -139,18 +139,12 @@ impl DataplaneEngine {
         let should_run_fallback =
             config.fallback_enabled || upstream_mode == UpstreamMode::FallbackOnly;
         let fallback_listen: Option<SocketAddr> = if should_run_fallback {
-            Some(
-                config
-                    .fallback_listen_addr
-                    .trim()
-                    .parse()
-                    .map_err(|e| {
-                        format!(
-                            "invalid fallbackListenAddr '{}': {e}",
-                            config.fallback_listen_addr
-                        )
-                    })?,
-            )
+            Some(config.fallback_listen_addr.trim().parse().map_err(|e| {
+                format!(
+                    "invalid fallbackListenAddr '{}': {e}",
+                    config.fallback_listen_addr
+                )
+            })?)
         } else {
             None
         };
@@ -227,7 +221,8 @@ impl DataplaneEngine {
             let r_notify = Arc::clone(&reactor_notify);
             let r_stats = Arc::clone(&stats);
 
-            let tun_res = block_on_runtime(&runtime, async move { AsyncTunFd::from_raw_fd(tun_fd) });
+            let tun_res =
+                block_on_runtime(&runtime, async move { AsyncTunFd::from_raw_fd(tun_fd) });
             let async_tun = match tun_res {
                 Ok(t) => t,
                 Err(e) => {
@@ -319,11 +314,7 @@ impl DataplaneEngine {
         let _ = self.shutdown_tx.send(true);
         self.reactor_notify.notify_one();
 
-        let fb = self
-            .fallback_handle
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take());
+        let fb = self.fallback_handle.lock().ok().and_then(|mut g| g.take());
         let reactor = self.reactor_task.lock().ok().and_then(|mut g| g.take());
         let rt = self.runtime.lock().ok().and_then(|mut g| g.take());
 

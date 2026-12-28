@@ -272,7 +272,12 @@ impl<V> LruNatTable<V> {
     }
 
     /// Inserts `(key, tracker, value)`. If the table was full, evicts and returns the LRU entry.
-    pub fn insert(&mut self, key: NatKey, tracker: Arc<NatTracker>, value: V) -> Option<(NatKey, V)> {
+    pub fn insert(
+        &mut self,
+        key: NatKey,
+        tracker: Arc<NatTracker>,
+        value: V,
+    ) -> Option<(NatKey, V)> {
         if let Some(old_slot) = self.entries.remove(&key) {
             self.order.remove(&old_slot.seq);
             let seq = self.next_seq;

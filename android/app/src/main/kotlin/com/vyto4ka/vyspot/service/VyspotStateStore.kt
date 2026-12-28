@@ -94,6 +94,8 @@ data class PrivilegeSnapshot(
     val pairingInProgress: Boolean = false,
     val writeSecureGranted: Boolean = false,
     val rootAvailable: Boolean = false,
+    val rootGranted: Boolean = false,
+    val rootDetail: String = "",
     val probeSupported: Boolean = false,
     val probeDetail: String = "",
 ) {
@@ -107,6 +109,8 @@ data class PrivilegeSnapshot(
         put("pairingInProgress", pairingInProgress)
         put("writeSecureGranted", writeSecureGranted)
         put("rootAvailable", rootAvailable)
+        put("rootGranted", rootGranted)
+        put("rootDetail", rootDetail)
         put("probeSupported", probeSupported)
         put("probeDetail", probeDetail)
     }

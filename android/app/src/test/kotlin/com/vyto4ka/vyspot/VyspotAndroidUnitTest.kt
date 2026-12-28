@@ -86,6 +86,8 @@ class VyspotAndroidUnitTest {
                 pairingInProgress = false,
                 writeSecureGranted = true,
                 rootAvailable = false,
+                rootGranted = false,
+                rootDetail = "",
                 probeSupported = true,
                 probeDetail = "ok",
             ),
@@ -159,6 +161,8 @@ class VyspotAndroidUnitTest {
             "pairingInProgress",
             "writeSecureGranted",
             "rootAvailable",
+            "rootGranted",
+            "rootDetail",
             "probeSupported",
             "probeDetail",
         )

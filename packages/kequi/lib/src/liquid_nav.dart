@@ -182,7 +182,9 @@ class _KequiLiquidBottomNavState extends State<KequiLiquidBottomNav>
 
   late final AnimationController _sideIn = AnimationController(
     vsync: this,
-    value: widget.sideDockTabIndex != null && widget.index == widget.sideDockTabIndex
+    value:
+        widget.sideDockTabIndex != null &&
+            widget.index == widget.sideDockTabIndex
         ? 1
         : 0,
   );
@@ -436,11 +438,7 @@ class _KequiLiquidBottomNavState extends State<KequiLiquidBottomNav>
     ExpressiveMotion.springTo(_grab, 0, spring: _sinkSpring);
   }
 
-  static double _absorbedByPage(
-    double page,
-    int count,
-    int? noActionTabIndex,
-  ) {
+  static double _absorbedByPage(double page, int count, int? noActionTabIndex) {
     if (noActionTabIndex == null) return 0;
     double without(int i) => i == noActionTabIndex ? 1 : 0;
     final lo = page.floor().clamp(0, count - 1);

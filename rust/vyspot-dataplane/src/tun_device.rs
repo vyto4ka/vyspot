@@ -141,11 +141,7 @@ impl AsyncTunFd {
             let raw_fd = guard.get_inner().as_raw_fd();
             match guard.try_io(|_| {
                 let rc = unsafe {
-                    libc::write(
-                        raw_fd,
-                        packet.as_ptr().cast::<libc::c_void>(),
-                        packet.len(),
-                    )
+                    libc::write(raw_fd, packet.as_ptr().cast::<libc::c_void>(), packet.len())
                 };
                 if rc >= 0 {
                     Ok(rc as usize)
@@ -230,7 +226,10 @@ impl Device for SmolTunDevice {
     where
         Self: 'a;
 
-    fn receive(&mut self, _timestamp: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+    fn receive(
+        &mut self,
+        _timestamp: SmolInstant,
+    ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
         let pkt = self.rx_queue.pop_front()?;
         Some((TunRxToken(pkt), TunTxToken(&mut self.tx_queue)))
     }

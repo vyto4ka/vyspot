@@ -1,0 +1,5 @@
+Startup error retention and expanded diagnostics:
+• Fixed startup PHASE_ERROR disappearing in one frame and Foreground Service notification flicker.
+• Added Rust JNI diagnostics (nativeGetLastStartError, fcntl/fstat/readlink) and safe fd ownership return on registration failure.
+• Added step-by-step logging across all 7 startup stages and System.loadLibrary error capture.
+• Expanded log buffer to 500 lines and added one-tap diagnostic report copy.

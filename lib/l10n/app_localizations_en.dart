@@ -497,4 +497,97 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get actionClose => 'Close';
+
+  @override
+  String get notifDialogTitle => 'Allow notifications';
+
+  @override
+  String get notifDialogBody =>
+      'Notifications are required for reliable background operation and quick hotspot controls.';
+
+  @override
+  String get notifDialogBulletAdb =>
+      'Enter the 6-digit Wireless ADB pairing PIN directly in the notification shade';
+
+  @override
+  String get notifDialogBulletService =>
+      'Persistent active hotspot status and quick stop button';
+
+  @override
+  String get notifDialogReasonAdb =>
+      'Wireless ADB pairing requires notification permission to display the 6-digit PIN input in the notification shade.';
+
+  @override
+  String get notifDialogReasonSession =>
+      'Allow notifications to show the active hotspot status and keep the background service protected.';
+
+  @override
+  String get notifDialogDismissedHint =>
+      'Notifications are still disabled — PIN entry and hotspot status will not appear without them. Tap \"Later\" to postpone.';
+
+  @override
+  String get notifDialogDeniedHint =>
+      'Permission was not granted. Tap \"Request again\" to allow notifications.';
+
+  @override
+  String get notifDialogPermanentlyDeniedHint =>
+      'System notification prompt is blocked. Open app settings and enable notifications for vyspot.';
+
+  @override
+  String get notifDialogAllow => 'Allow';
+
+  @override
+  String get notifDialogRetry => 'Request again';
+
+  @override
+  String get notifDialogOpenSettings => 'Open settings';
+
+  @override
+  String get notifDialogLater => 'Later';
+
+  @override
+  String get noticeNotificationsDisabled =>
+      'Notifications are disabled — Wireless ADB 6-digit PIN entry and active hotspot status will not appear';
+
+  @override
+  String get actionAllowNotifications => 'Allow';
+
+  @override
+  String get doctorNotifications => 'Notifications';
+
+  @override
+  String get actionConnectRoot => 'Connect Root (su)';
+
+  @override
+  String get requestRootTileTitle => 'Request / connect Root (su)';
+
+  @override
+  String get requestRootTileSubtitle =>
+      'Request su via Magisk, KernelSU, or APatch (works even when su is hidden)';
+
+  @override
+  String get rootRequestingLabel => 'Requesting Root (su)…';
+
+  @override
+  String get rootStatusGranted => 'Root access active (UID 0)';
+
+  @override
+  String get rootStatusAvailable =>
+      'su binary found — tap to request permission';
+
+  @override
+  String get rootGrantedShort => 'Root access (UID 0) granted';
+
+  @override
+  String rootGrantedToast(String detail) {
+    return 'Root connected: $detail';
+  }
+
+  @override
+  String get rootDeniedShort => 'Root access denied';
+
+  @override
+  String rootDeniedToast(String detail) {
+    return 'Root unavailable: $detail';
+  }
 }

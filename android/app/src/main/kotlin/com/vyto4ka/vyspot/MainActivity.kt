@@ -1,5 +1,6 @@
 package com.vyto4ka.vyspot
 
+import android.Manifest
 import android.app.WallpaperManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -7,6 +8,8 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.vyto4ka.vyspot.doctor.OemAutostart
 import com.vyto4ka.vyspot.doctor.ServiceDoctor
 import com.vyto4ka.vyspot.privilege.AdbPairingNotification
@@ -42,16 +45,18 @@ import rikka.shizuku.Shizuku
  * - Pre-`super.onCreate` window surface background sync (HyperOS white gesture bar fix)
  * - `NativeHelper.avoidEfficiencyCores()` on `onResume` + `+1000 ms` (120 Hz big.LITTLE shader smoothness)
  * - 3-tier Material You seed fallback (`system_accent1_500` -> `theme_customization_overlay_packages` -> `WallpaperManager`)
- * - All 15 `MethodChannel("com.vyto4ka.vyspot/methods")` calls and `EventChannel("com.vyto4ka.vyspot/events")` streaming.
+ * - All `MethodChannel("com.vyto4ka.vyspot/methods")` calls and `EventChannel("com.vyto4ka.vyspot/events")` streaming.
  */
 class MainActivity : FlutterActivity() {
 
     companion object {
         const val METHOD_CHANNEL_NAME = "com.vyto4ka.vyspot/methods"
         const val EVENT_CHANNEL_NAME = "com.vyto4ka.vyspot/events"
+        const val REQUEST_CODE_POST_NOTIFICATIONS = 7301
 
         private const val PREFS_WINDOW = "vyspot_window"
         private const val KEY_WINDOW_SURFACE_ARGB = "window_surface_argb"
+        private const val KEY_NOTIF_PERM_REQUESTED_ONCE = "notif_perm_requested_once"
 
         internal fun parseThemeHex(raw: String?): Int? {
             val hex = raw?.trim()?.removePrefix("#") ?: return null
@@ -68,6 +73,7 @@ class MainActivity : FlutterActivity() {
 
     private var methodChannel: MethodChannel? = null
     private var eventChannel: EventChannel? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
 
     @Volatile
     private var eventSink: EventChannel.EventSink? = null
@@ -122,6 +128,7 @@ class MainActivity : FlutterActivity() {
             delay(1_000L)
             NativeHelper.avoidEfficiencyCores()
         }
+        refreshDoctorAsync()
         if (uiVisible) {
             ensureUiTickerRunning()
         }
@@ -130,12 +137,52 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         uiTickerJob?.cancel()
         uiTickerJob = null
+        pendingNotificationPermissionResult?.let { pending ->
+            runCatching {
+                pending.success(mapOf("granted" to false, "permanentlyDenied" to false))
+            }
+        }
+        pendingNotificationPermissionResult = null
         VyspotStateStore.removeSnapshotListener(storeSnapshotListener)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) }
         methodChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
         mainScope.cancel()
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
+            val doctor = ServiceDoctor.inspect(applicationContext)
+            VyspotStateStore.updateDoctor(notify = true, snapshot = doctor)
+            val wasRequestedBefore = getSharedPreferences(VyspotStateStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_NOTIF_PERM_REQUESTED_ONCE, false)
+            val permanentlyDenied = !doctor.notificationsGranted && (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    (wasRequestedBefore &&
+                        !ActivityCompat.shouldShowRequestPermissionRationale(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ))
+                )
+            val pending = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            pending?.let { res ->
+                runCatching {
+                    res.success(
+                        mapOf(
+                            "granted" to doctor.notificationsGranted,
+                            "permanentlyDenied" to permanentlyDenied,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -246,6 +293,23 @@ class MainActivity : FlutterActivity() {
                 result.success(requested)
             }
 
+            "requestRootPermission" -> {
+                mainScope.launch {
+                    val (ok, detail) = withContext(Dispatchers.IO) {
+                        PrivilegeCoordinator.requestRootPermission(applicationContext)
+                    }
+                    result.success(mapOf("ok" to ok, "detail" to detail))
+                }
+            }
+
+            "requestNotificationPermission" -> {
+                handleRequestNotificationPermission(result)
+            }
+
+            "openNotificationSettings" -> {
+                result.success(ServiceDoctor.openNotificationSettings(this))
+            }
+
             "startWirelessAdbPairing" -> {
                 val started = AdbPairingNotification.startPairingFlow(applicationContext)
                 result.success(started)
@@ -277,6 +341,7 @@ class MainActivity : FlutterActivity() {
                 uiVisible = visible
                 if (visible) {
                     eventSink?.success(VyspotStateStore.snapshotJson(applicationContext))
+                    refreshDoctorAsync()
                     ensureUiTickerRunning()
                 } else {
                     uiTickerJob?.cancel()
@@ -303,6 +368,52 @@ class MainActivity : FlutterActivity() {
             }
 
             else -> result.notImplemented()
+        }
+    }
+
+    private fun handleRequestNotificationPermission(result: MethodChannel.Result) {
+        val doctor = ServiceDoctor.inspect(applicationContext)
+        VyspotStateStore.updateDoctor(notify = true, snapshot = doctor)
+        if (doctor.notificationsGranted) {
+            result.success(mapOf("granted" to true, "permanentlyDenied" to false))
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            getSharedPreferences(VyspotStateStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_NOTIF_PERM_REQUESTED_ONCE, true)
+                .apply()
+
+            pendingNotificationPermissionResult?.let { previous ->
+                runCatching {
+                    previous.success(mapOf("granted" to false, "permanentlyDenied" to false))
+                }
+            }
+            pendingNotificationPermissionResult = result
+
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_CODE_POST_NOTIFICATIONS,
+            )
+            return
+        }
+
+        // Runtime permission is either already granted (with app notifications disabled in settings)
+        // or API < 33 where notifications can only be re-enabled in system settings.
+        result.success(mapOf("granted" to false, "permanentlyDenied" to true))
+    }
+
+    private fun refreshDoctorAsync() {
+        mainScope.launch(Dispatchers.IO) {
+            val doctor = ServiceDoctor.inspect(applicationContext)
+            VyspotStateStore.updateDoctor(notify = true, snapshot = doctor)
         }
     }
 

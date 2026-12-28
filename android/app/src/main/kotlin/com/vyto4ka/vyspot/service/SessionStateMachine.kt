@@ -173,7 +173,7 @@ object SessionStateMachine {
             return@withLock failStartLocked(
                 appCtx,
                 ERR_PRIVILEGE_UNAVAILABLE,
-                "Privileged helper (UID 2000 / Shizuku / Wireless ADB) is not connected (source=${privAfterHelper.activeSource})",
+                "Privileged helper (UID 2000 / Shizuku / Wireless ADB / Root) is not connected (source=${privAfterHelper.activeSource})",
             )
         }
 
@@ -292,7 +292,7 @@ object SessionStateMachine {
         )
 
         val startRes = DataplaneJni.startWithDetail(configJson)
-        if (startRes.handle <= 0L) {
+        if (startRes.handle == 0L) {
             runCatching { ParcelFileDescriptor.adoptFd(rustTunFd).close() }
             rollbackInternalLocked(appCtx)
             val detail = startRes.errorDetail.ifEmpty { "Failed to initialize Rust userspace dataplane engine" }
@@ -401,7 +401,7 @@ object SessionStateMachine {
         )
 
         val startRes = DataplaneJni.startWithDetail(configJson)
-        if (startRes.handle <= 0L) {
+        if (startRes.handle == 0L) {
             val detail = startRes.errorDetail.ifEmpty {
                 "Failed to bind Local Proxy Fallback on port ${settings.fallbackPort}"
             }
@@ -547,7 +547,7 @@ object SessionStateMachine {
 
     private fun handleVpnLost(appCtx: Context, lostNetwork: Network) {
         val handle = dataplaneHandle
-        if (handle <= 0L) return
+        if (handle == 0L) return
 
         // Close EgressGate atomically in < 1 ms BEFORE evaluating anything else
         if (DataplaneJni.isLoaded) {
@@ -590,7 +590,7 @@ object SessionStateMachine {
     private fun handleVpnRecoveredOrUpdated(appCtx: Context) {
         scope.launch {
             val handle = dataplaneHandle
-            if (handle <= 0L) return@launch
+            if (handle == 0L) return@launch
             val settings = VyspotStateStore.getSettings(appCtx)
             if (settings.upstreamMode != "vpn") return@launch
 
@@ -646,10 +646,10 @@ object SessionStateMachine {
             var prevTickMs = SystemClock.elapsedRealtime()
             var tickCounter = 0
 
-            while (isActive && dataplaneHandle > 0L) {
+            while (isActive && dataplaneHandle != 0L) {
                 delay(1_000L)
                 val handle = dataplaneHandle
-                if (handle <= 0L) break
+                if (handle == 0L) break
 
                 val nowMs = SystemClock.elapsedRealtime()
                 val dtMs = (nowMs - prevTickMs).coerceAtLeast(1L)
@@ -703,7 +703,7 @@ object SessionStateMachine {
 
         val handle = dataplaneHandle
         dataplaneHandle = 0L
-        if (handle > 0L && DataplaneJni.isLoaded) {
+        if (handle != 0L && DataplaneJni.isLoaded) {
             runCatching { DataplaneJni.nativeStop(handle) }
         }
 

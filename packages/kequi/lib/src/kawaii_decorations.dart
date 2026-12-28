@@ -832,32 +832,36 @@ abstract final class _StickerArt {
   static final Path bunnyBody = () {
     final head = Path()
       ..addOval(
-        Rect.fromCenter(center: const Offset(0, 0.28), width: 1.68, height: 1.44),
+        Rect.fromCenter(
+          center: const Offset(0, 0.28),
+          width: 1.68,
+          height: 1.44,
+        ),
       );
-    final leftEar = (Path()
-          ..addRRect(
-            RRect.fromRectAndRadius(
-              Rect.fromCenter(
-                center: const Offset(-0.36, -0.56),
-                width: 0.48,
-                height: 1.06,
+    final leftEar =
+        (Path()..addRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromCenter(
+                  center: const Offset(-0.36, -0.56),
+                  width: 0.48,
+                  height: 1.06,
+                ),
+                const Radius.circular(0.24),
               ),
-              const Radius.circular(0.24),
-            ),
-          ))
-        .transform((Matrix4.identity()..rotateZ(-0.14)).storage);
-    final rightEar = (Path()
-          ..addRRect(
-            RRect.fromRectAndRadius(
-              Rect.fromCenter(
-                center: const Offset(0.36, -0.56),
-                width: 0.48,
-                height: 1.06,
+            ))
+            .transform((Matrix4.identity()..rotateZ(-0.14)).storage);
+    final rightEar =
+        (Path()..addRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromCenter(
+                  center: const Offset(0.36, -0.56),
+                  width: 0.48,
+                  height: 1.06,
+                ),
+                const Radius.circular(0.24),
               ),
-              const Radius.circular(0.24),
-            ),
-          ))
-        .transform((Matrix4.identity()..rotateZ(0.14)).storage);
+            ))
+            .transform((Matrix4.identity()..rotateZ(0.14)).storage);
     return Path.combine(
       PathOperation.union,
       head,
@@ -866,30 +870,30 @@ abstract final class _StickerArt {
   }();
 
   static final Path bunnyInnerEars = () {
-    final innerL = (Path()
-          ..addRRect(
-            RRect.fromRectAndRadius(
-              Rect.fromCenter(
-                center: const Offset(-0.36, -0.54),
-                width: 0.22,
-                height: 0.68,
+    final innerL =
+        (Path()..addRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromCenter(
+                  center: const Offset(-0.36, -0.54),
+                  width: 0.22,
+                  height: 0.68,
+                ),
+                const Radius.circular(0.11),
               ),
-              const Radius.circular(0.11),
-            ),
-          ))
-        .transform((Matrix4.identity()..rotateZ(-0.14)).storage);
-    final innerR = (Path()
-          ..addRRect(
-            RRect.fromRectAndRadius(
-              Rect.fromCenter(
-                center: const Offset(0.36, -0.54),
-                width: 0.22,
-                height: 0.68,
+            ))
+            .transform((Matrix4.identity()..rotateZ(-0.14)).storage);
+    final innerR =
+        (Path()..addRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromCenter(
+                  center: const Offset(0.36, -0.54),
+                  width: 0.22,
+                  height: 0.68,
+                ),
+                const Radius.circular(0.11),
               ),
-              const Radius.circular(0.11),
-            ),
-          ))
-        .transform((Matrix4.identity()..rotateZ(0.14)).storage);
+            ))
+            .transform((Matrix4.identity()..rotateZ(0.14)).storage);
     return Path.combine(PathOperation.union, innerL, innerR);
   }();
 
@@ -904,14 +908,13 @@ abstract final class _StickerArt {
   static final Path onigiriNori = Path.combine(
     PathOperation.intersect,
     onigiriBody,
-    Path()
-      ..addRRect(
-        RRect.fromRectAndCorners(
-          const Rect.fromLTRB(-0.40, 0.28, 0.40, 0.86),
-          topLeft: const Radius.circular(0.14),
-          topRight: const Radius.circular(0.14),
-        ),
+    Path()..addRRect(
+      RRect.fromRectAndCorners(
+        const Rect.fromLTRB(-0.40, 0.28, 0.40, 0.86),
+        topLeft: const Radius.circular(0.14),
+        topRight: const Radius.circular(0.14),
       ),
+    ),
   );
 
   static final Path berryFruit = Path()

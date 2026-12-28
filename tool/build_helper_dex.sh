@@ -20,6 +20,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 MAIN_SRC_DIR="${REPO_ROOT}/android/helper/src/main/java"
 TEST_SRC_DIR="${REPO_ROOT}/android/helper/src/test/java"
+PROGUARD_CONF="${REPO_ROOT}/android/helper/proguard.pro"
 OUT_DEX="${REPO_ROOT}/assets/helper/helper.dex"
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
@@ -43,7 +44,7 @@ if [[ -z "$ANDROID_JAR" || ! -f "$ANDROID_JAR" ]]; then
   exit 1
 fi
 
-# Resolve d8 (prefer highest version >= 35.0.0)
+# Resolve d8 (prefer highest version >= 35.0.0) and its bundled d8.jar (contains R8)
 D8_BIN=""
 while IFS= read -r candidate; do
   if [[ -x "$candidate" ]]; then
@@ -56,6 +57,7 @@ if [[ -z "$D8_BIN" || ! -x "$D8_BIN" ]]; then
   exit 1
 fi
 
+D8_JAR="$(dirname "$D8_BIN")/lib/d8.jar"
 JAVAC_BIN="${JAVAC:-javac}"
 JAVA_BIN="${JAVA:-java}"
 
@@ -109,17 +111,28 @@ if [[ "$RUN_TESTS" -eq 1 ]]; then
 fi
 
 mapfile -t CLASS_FILES < <(find "$MAIN_CLASSES_DIR" -type f -name "*.class" | sort)
-echo "[vyspot-helper] Packaging ${#CLASS_FILES[@]} class files into DEX (--min-api 26)..."
 
-"$D8_BIN" \
-  --release \
-  --min-api 26 \
-  --lib "$ANDROID_JAR" \
-  --output "$DEX_OUT_DIR" \
-  "${CLASS_FILES[@]}"
+if [[ -f "$D8_JAR" && -f "$PROGUARD_CONF" ]]; then
+  echo "[vyspot-helper] Shrinking and packaging ${#CLASS_FILES[@]} class files into DEX via R8 (--min-api 26)..."
+  "$JAVA_BIN" -cp "$D8_JAR" com.android.tools.r8.R8 \
+    --release \
+    --min-api 26 \
+    --lib "$ANDROID_JAR" \
+    --pg-conf "$PROGUARD_CONF" \
+    --output "$DEX_OUT_DIR" \
+    "${CLASS_FILES[@]}"
+else
+  echo "[vyspot-helper] d8.jar or proguard.pro unavailable; falling back to d8 (--min-api 26)..."
+  "$D8_BIN" \
+    --release \
+    --min-api 26 \
+    --lib "$ANDROID_JAR" \
+    --output "$DEX_OUT_DIR" \
+    "${CLASS_FILES[@]}"
+fi
 
 if [[ ! -s "${DEX_OUT_DIR}/classes.dex" ]]; then
-  echo "ERROR: d8 did not produce classes.dex" >&2
+  echo "ERROR: DEX compiler did not produce classes.dex" >&2
   exit 1
 fi
 

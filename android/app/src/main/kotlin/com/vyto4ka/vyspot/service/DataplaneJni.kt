@@ -23,6 +23,23 @@ object DataplaneJni {
     val isLoaded: Boolean = loadResult.first
     val loadError: String = loadResult.second
 
+    @JvmStatic
+    fun interpretStartHandle(
+        handle: Long,
+        lastErrorProvider: () -> String,
+    ): StartResult {
+        if (handle != 0L) {
+            return StartResult(handle = handle)
+        }
+        val nativeErr = runCatching { lastErrorProvider() }
+            .getOrElse { e -> "nativeGetLastStartError failed: ${e.javaClass.simpleName}: ${e.message}" }
+            .trim()
+        return StartResult(
+            handle = 0L,
+            errorDetail = nativeErr.ifEmpty { "nativeStart returned 0 (0x0) with empty lastError" },
+        )
+    }
+
     fun startWithDetail(configJson: String): StartResult {
         if (!isLoaded) {
             return StartResult(
@@ -32,17 +49,7 @@ object DataplaneJni {
         }
         return try {
             val handle = nativeStart(configJson)
-            if (handle > 0L) {
-                StartResult(handle = handle)
-            } else {
-                val nativeErr = runCatching { nativeGetLastStartError() }
-                    .getOrElse { e -> "nativeGetLastStartError failed: ${e.javaClass.simpleName}: ${e.message}" }
-                    .trim()
-                StartResult(
-                    handle = 0L,
-                    errorDetail = nativeErr.ifEmpty { "nativeStart returned 0 with empty lastError" },
-                )
-            }
+            interpretStartHandle(handle) { nativeGetLastStartError() }
         } catch (err: Throwable) {
             StartResult(
                 handle = 0L,

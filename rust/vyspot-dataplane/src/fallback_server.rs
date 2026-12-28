@@ -11,9 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::dns_hijack::resolve_host_via_bound_dns;
 use crate::egress_android::connect_bound_tcp;
-use crate::socks5_upstream::{
-    connect_tcp as socks5_connect_tcp, Socks5Config, Socks5Target,
-};
+use crate::socks5_upstream::{connect_tcp as socks5_connect_tcp, Socks5Config, Socks5Target};
 use crate::stats::SharedStats;
 
 const MAX_HTTP_HEADER_BYTES: usize = 8192;
@@ -137,13 +135,9 @@ impl FallbackContext {
                 let addr = match target {
                     Socks5Target::Addr(a) => a,
                     Socks5Target::Domain(host, port) => {
-                        let dns = self
-                            .dns_target
-                            .read()
-                            .map(|g| *g)
-                            .unwrap_or_else(|_| {
-                                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 2)), 53)
-                            });
+                        let dns = self.dns_target.read().map(|g| *g).unwrap_or_else(|_| {
+                            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 2)), 53)
+                        });
                         resolve_host_via_bound_dns(&host, port, dns, net_handle).await?
                     }
                 };
@@ -284,7 +278,9 @@ async fn handle_http_client(
     let header_end = loop {
         if buf.len() >= MAX_HTTP_HEADER_BYTES {
             let _ = client
-                .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n",
+                )
                 .await;
             return Ok(());
         }

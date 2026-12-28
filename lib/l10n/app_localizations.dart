@@ -985,6 +985,162 @@ abstract class AppLocalizations {
   /// In ru, this message translates to:
   /// **'Закрыть'**
   String get actionClose;
+
+  /// No description provided for @notifDialogTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Разрешите уведомления'**
+  String get notifDialogTitle;
+
+  /// No description provided for @notifDialogBody.
+  ///
+  /// In ru, this message translates to:
+  /// **'Уведомления нужны для стабильной работы vyspot в фоне и быстрого управления раздачей.'**
+  String get notifDialogBody;
+
+  /// No description provided for @notifDialogBulletAdb.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввод 6-значного PIN-кода сопряжения Wireless ADB прямо в шторке уведомлений'**
+  String get notifDialogBulletAdb;
+
+  /// No description provided for @notifDialogBulletService.
+  ///
+  /// In ru, this message translates to:
+  /// **'Постоянный статус активной раздачи и кнопка быстрой остановки'**
+  String get notifDialogBulletService;
+
+  /// No description provided for @notifDialogReasonAdb.
+  ///
+  /// In ru, this message translates to:
+  /// **'Для сопряжения Wireless ADB нужно разрешение на уведомления — иначе не придёт окно ввода 6-значного кода в шторке.'**
+  String get notifDialogReasonAdb;
+
+  /// No description provided for @notifDialogReasonSession.
+  ///
+  /// In ru, this message translates to:
+  /// **'Для отображения статуса активной раздачи и защиты фонового сервиса разрешите уведомления.'**
+  String get notifDialogReasonSession;
+
+  /// No description provided for @notifDialogDismissedHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Уведомления всё ещё отключены — без них не придёт окно ввода кода и статус раздачи. Нажмите «Позже», чтобы отложить.'**
+  String get notifDialogDismissedHint;
+
+  /// No description provided for @notifDialogDeniedHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Разрешение не выдано. Нажмите «Запросить снова», чтобы включить уведомления.'**
+  String get notifDialogDeniedHint;
+
+  /// No description provided for @notifDialogPermanentlyDeniedHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Системный запрос уведомлений заблокирован. Откройте настройки приложения и включите уведомления для vyspot.'**
+  String get notifDialogPermanentlyDeniedHint;
+
+  /// No description provided for @notifDialogAllow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Разрешить'**
+  String get notifDialogAllow;
+
+  /// No description provided for @notifDialogRetry.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запросить снова'**
+  String get notifDialogRetry;
+
+  /// No description provided for @notifDialogOpenSettings.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть настройки'**
+  String get notifDialogOpenSettings;
+
+  /// No description provided for @notifDialogLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Позже'**
+  String get notifDialogLater;
+
+  /// No description provided for @noticeNotificationsDisabled.
+  ///
+  /// In ru, this message translates to:
+  /// **'Уведомления отключены — без них не придёт ввод 6-значного PIN Wireless ADB и статус активной раздачи'**
+  String get noticeNotificationsDisabled;
+
+  /// No description provided for @actionAllowNotifications.
+  ///
+  /// In ru, this message translates to:
+  /// **'Разрешить'**
+  String get actionAllowNotifications;
+
+  /// No description provided for @doctorNotifications.
+  ///
+  /// In ru, this message translates to:
+  /// **'Уведомления'**
+  String get doctorNotifications;
+
+  /// No description provided for @actionConnectRoot.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подключить Root (su)'**
+  String get actionConnectRoot;
+
+  /// No description provided for @requestRootTileTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запросить / подключить Root (su)'**
+  String get requestRootTileTitle;
+
+  /// No description provided for @requestRootTileSubtitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запросить su через Magisk, KernelSU или APatch (работает даже при скрытом su)'**
+  String get requestRootTileSubtitle;
+
+  /// No description provided for @rootRequestingLabel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запрос прав Root (su)…'**
+  String get rootRequestingLabel;
+
+  /// No description provided for @rootStatusGranted.
+  ///
+  /// In ru, this message translates to:
+  /// **'Root-доступ активен (UID 0)'**
+  String get rootStatusGranted;
+
+  /// No description provided for @rootStatusAvailable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Найден бинарник su — нажмите для запроса прав'**
+  String get rootStatusAvailable;
+
+  /// No description provided for @rootGrantedShort.
+  ///
+  /// In ru, this message translates to:
+  /// **'Root-доступ (UID 0) получен'**
+  String get rootGrantedShort;
+
+  /// No description provided for @rootGrantedToast.
+  ///
+  /// In ru, this message translates to:
+  /// **'Root подключён: {detail}'**
+  String rootGrantedToast(String detail);
+
+  /// No description provided for @rootDeniedShort.
+  ///
+  /// In ru, this message translates to:
+  /// **'Root-доступ не получен'**
+  String get rootDeniedShort;
+
+  /// No description provided for @rootDeniedToast.
+  ///
+  /// In ru, this message translates to:
+  /// **'Root недоступен: {detail}'**
+  String rootDeniedToast(String detail);
 }
 
 class _AppLocalizationsDelegate

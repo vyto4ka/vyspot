@@ -496,4 +496,97 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get actionClose => 'Закрыть';
+
+  @override
+  String get notifDialogTitle => 'Разрешите уведомления';
+
+  @override
+  String get notifDialogBody =>
+      'Уведомления нужны для стабильной работы vyspot в фоне и быстрого управления раздачей.';
+
+  @override
+  String get notifDialogBulletAdb =>
+      'Ввод 6-значного PIN-кода сопряжения Wireless ADB прямо в шторке уведомлений';
+
+  @override
+  String get notifDialogBulletService =>
+      'Постоянный статус активной раздачи и кнопка быстрой остановки';
+
+  @override
+  String get notifDialogReasonAdb =>
+      'Для сопряжения Wireless ADB нужно разрешение на уведомления — иначе не придёт окно ввода 6-значного кода в шторке.';
+
+  @override
+  String get notifDialogReasonSession =>
+      'Для отображения статуса активной раздачи и защиты фонового сервиса разрешите уведомления.';
+
+  @override
+  String get notifDialogDismissedHint =>
+      'Уведомления всё ещё отключены — без них не придёт окно ввода кода и статус раздачи. Нажмите «Позже», чтобы отложить.';
+
+  @override
+  String get notifDialogDeniedHint =>
+      'Разрешение не выдано. Нажмите «Запросить снова», чтобы включить уведомления.';
+
+  @override
+  String get notifDialogPermanentlyDeniedHint =>
+      'Системный запрос уведомлений заблокирован. Откройте настройки приложения и включите уведомления для vyspot.';
+
+  @override
+  String get notifDialogAllow => 'Разрешить';
+
+  @override
+  String get notifDialogRetry => 'Запросить снова';
+
+  @override
+  String get notifDialogOpenSettings => 'Открыть настройки';
+
+  @override
+  String get notifDialogLater => 'Позже';
+
+  @override
+  String get noticeNotificationsDisabled =>
+      'Уведомления отключены — без них не придёт ввод 6-значного PIN Wireless ADB и статус активной раздачи';
+
+  @override
+  String get actionAllowNotifications => 'Разрешить';
+
+  @override
+  String get doctorNotifications => 'Уведомления';
+
+  @override
+  String get actionConnectRoot => 'Подключить Root (su)';
+
+  @override
+  String get requestRootTileTitle => 'Запросить / подключить Root (su)';
+
+  @override
+  String get requestRootTileSubtitle =>
+      'Запросить su через Magisk, KernelSU или APatch (работает даже при скрытом su)';
+
+  @override
+  String get rootRequestingLabel => 'Запрос прав Root (su)…';
+
+  @override
+  String get rootStatusGranted => 'Root-доступ активен (UID 0)';
+
+  @override
+  String get rootStatusAvailable =>
+      'Найден бинарник su — нажмите для запроса прав';
+
+  @override
+  String get rootGrantedShort => 'Root-доступ (UID 0) получен';
+
+  @override
+  String rootGrantedToast(String detail) {
+    return 'Root подключён: $detail';
+  }
+
+  @override
+  String get rootDeniedShort => 'Root-доступ не получен';
+
+  @override
+  String rootDeniedToast(String detail) {
+    return 'Root недоступен: $detail';
+  }
 }

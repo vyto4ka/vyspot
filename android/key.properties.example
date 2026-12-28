@@ -1,0 +1,20 @@
+# Пример конфигурации подписи release APK для vyspot.
+#
+# Локальная сборка:
+#   1. Сгенерируйте keystore (один раз и храните его в надёжном месте вне репозитория):
+#      keytool -genkey -v -keystore android/app/upload-keystore.jks \
+#        -keyalg RSA -keysize 2048 -validity 10000 -alias vyspot
+#   2. Скопируйте этот файл в android/key.properties (добавлен в .gitignore)
+#      и заполните реальными значениями.
+#
+# GitHub Actions (release.yml):
+#   Задайте секреты репозитория:
+#   - ANDROID_KEYSTORE_BASE64 — base64-кодированный файл upload-keystore.jks
+#   - ANDROID_KEY_PROPERTIES  — содержимое android/key.properties (storeFile подставится автоматически)
+#
+# Путь storeFile указывается относительно каталога android/app/.
+
+storePassword=CHANGE_ME_STORE_PASSWORD
+keyPassword=CHANGE_ME_KEY_PASSWORD
+keyAlias=vyspot
+storeFile=upload-keystore.jks

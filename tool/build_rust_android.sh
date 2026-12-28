@@ -69,6 +69,7 @@ echo "Building vyspot_dataplane (${ABI_ARG}) using NDK: ${ANDROID_NDK_HOME}"
 
 # cargo-ndk 4.1.2 runs cargo metadata in current working directory
 cd "${RUST_CRATE_DIR}"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:+${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS} }-C link-arg=-Wl,-z,max-page-size=16384"
 cargo ndk "${TARGET_ARGS[@]}" -P 26 -o "${JNI_LIBS_DIR}" build --release
 
 for abi in "${EXPECTED_ABIS[@]}"; do

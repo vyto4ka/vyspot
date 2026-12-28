@@ -277,5 +277,47 @@
   "actionClear": "Очистить",
   "actionSave": "Сохранить",
   "actionCancel": "Отмена",
-  "actionClose": "Закрыть"
+  "actionClose": "Закрыть",
+
+  "notifDialogTitle": "Разрешите уведомления",
+  "notifDialogBody": "Уведомления нужны для стабильной работы vyspot в фоне и быстрого управления раздачей.",
+  "notifDialogBulletAdb": "Ввод 6-значного PIN-кода сопряжения Wireless ADB прямо в шторке уведомлений",
+  "notifDialogBulletService": "Постоянный статус активной раздачи и кнопка быстрой остановки",
+  "notifDialogReasonAdb": "Для сопряжения Wireless ADB нужно разрешение на уведомления — иначе не придёт окно ввода 6-значного кода в шторке.",
+  "notifDialogReasonSession": "Для отображения статуса активной раздачи и защиты фонового сервиса разрешите уведомления.",
+  "notifDialogDismissedHint": "Уведомления всё ещё отключены — без них не придёт окно ввода кода и статус раздачи. Нажмите «Позже», чтобы отложить.",
+  "notifDialogDeniedHint": "Разрешение не выдано. Нажмите «Запросить снова», чтобы включить уведомления.",
+  "notifDialogPermanentlyDeniedHint": "Системный запрос уведомлений заблокирован. Откройте настройки приложения и включите уведомления для vyspot.",
+  "notifDialogAllow": "Разрешить",
+  "notifDialogRetry": "Запросить снова",
+  "notifDialogOpenSettings": "Открыть настройки",
+  "notifDialogLater": "Позже",
+  "noticeNotificationsDisabled": "Уведомления отключены — без них не придёт ввод 6-значного PIN Wireless ADB и статус активной раздачи",
+  "actionAllowNotifications": "Разрешить",
+  "doctorNotifications": "Уведомления",
+
+  "actionConnectRoot": "Подключить Root (su)",
+  "requestRootTileTitle": "Запросить / подключить Root (su)",
+  "requestRootTileSubtitle": "Запросить su через Magisk, KernelSU или APatch (работает даже при скрытом su)",
+  "rootRequestingLabel": "Запрос прав Root (su)…",
+  "rootStatusGranted": "Root-доступ активен (UID 0)",
+  "rootStatusAvailable": "Найден бинарник su — нажмите для запроса прав",
+  "rootGrantedShort": "Root-доступ (UID 0) получен",
+  "rootGrantedToast": "Root подключён: {detail}",
+  "@rootGrantedToast": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "rootDeniedShort": "Root-доступ не получен",
+  "rootDeniedToast": "Root недоступен: {detail}",
+  "@rootDeniedToast": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  }
 }

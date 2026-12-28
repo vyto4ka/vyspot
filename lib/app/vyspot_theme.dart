@@ -3,10 +3,7 @@ import 'package:kequi/kequi.dart';
 
 @immutable
 class VyspotThemePreset {
-  const VyspotThemePreset({
-    required this.id,
-    required this.seed,
-  });
+  const VyspotThemePreset({required this.id, required this.seed});
 
   final String id;
   final Color? seed;
@@ -58,14 +55,8 @@ class VyspotTheme {
     if (presetId == 'dynamic' && dynamicScheme != null) {
       scheme = dynamicScheme;
     } else {
-      final seed = resolveSeedColor(
-        presetId: presetId,
-        systemSeed: systemSeed,
-      );
-      scheme = ColorScheme.fromSeed(
-        seedColor: seed,
-        brightness: brightness,
-      );
+      final seed = resolveSeedColor(presetId: presetId, systemSeed: systemSeed);
+      scheme = ColorScheme.fromSeed(seedColor: seed, brightness: brightness);
     }
 
     if (brightness == Brightness.dark && amoledBlack) {
@@ -141,9 +132,7 @@ class VyspotTheme {
         thickness: 1,
         space: 1,
       ),
-      extensions: const <ThemeExtension<dynamic>>[
-        ExpressiveIconShapeTheme(),
-      ],
+      extensions: const <ThemeExtension<dynamic>>[ExpressiveIconShapeTheme()],
     );
   }
 }

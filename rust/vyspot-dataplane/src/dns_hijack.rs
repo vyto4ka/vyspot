@@ -64,7 +64,10 @@ pub fn peek_tcp_dst_port(packet: &[u8]) -> Option<u16> {
         4 => {
             let ihl = ((packet[0] & 0x0f) as usize) * 4;
             let frag = u16::from_be_bytes([packet.get(6).copied()?, packet.get(7).copied()?]);
-            if ihl < 20 || (frag & 0x1fff) != 0 || packet.len() < ihl + 20 || packet[9] != IPPROTO_TCP
+            if ihl < 20
+                || (frag & 0x1fff) != 0
+                || packet.len() < ihl + 20
+                || packet[9] != IPPROTO_TCP
             {
                 return None;
             }
@@ -91,7 +94,8 @@ pub fn build_tcp_rst(packet: &[u8]) -> Option<Vec<u8>> {
             if ihl < 20 || packet.len() < ihl + 20 || packet[9] != IPPROTO_TCP {
                 return None;
             }
-            let total_len = usize::from(u16::from_be_bytes([packet[2], packet[3]])).min(packet.len());
+            let total_len =
+                usize::from(u16::from_be_bytes([packet[2], packet[3]])).min(packet.len());
             if total_len < ihl + 20 {
                 return None;
             }
@@ -256,7 +260,7 @@ impl DnsHijacker {
         let backend = self.backend.clone();
         let egress_gate = Arc::clone(&self.egress_gate);
         let mut epoch_rx = self.epoch_rx.clone();
-        let start_epoch = *epoch_rx.borrow();
+        let start_epoch = *epoch_rx.borrow_and_update();
         let tun_tx = self.tun_tx.clone();
         let stats = Arc::clone(&self.stats);
         let query = query_payload.to_vec();
@@ -288,10 +292,7 @@ impl DnsHijacker {
 
             let resp = tokio::select! {
                 biased;
-                changed = epoch_rx.changed() => {
-                    if changed.is_err() || *epoch_rx.borrow() != start_epoch {
-                        return;
-                    }
+                _ = epoch_rx.wait_for(|&e| e != start_epoch) => {
                     return;
                 }
                 res = tokio::time::timeout(DNS_UDP_TIMEOUT, exchange) => {

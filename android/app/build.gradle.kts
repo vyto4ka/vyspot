@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -20,18 +21,46 @@ val targetAbi =
 val helperDexFile = project.file("../../assets/helper/helper.dex")
 val rustDataplaneSoFile = project.file("src/main/jniLibs/$targetAbi/libvyspot_dataplane.so")
 
+fun sourcesNewerThan(output: File, vararg inputs: File): Boolean {
+    if (!output.isFile || output.length() == 0L) return true
+    val outputMtime = output.lastModified()
+    return inputs.any { root ->
+        when {
+            !root.exists() -> false
+            root.isFile -> root.lastModified() > outputMtime
+            root.isDirectory -> root.walkTopDown().any { it.isFile && it.lastModified() > outputMtime }
+            else -> false
+        }
+    }
+}
+
 val ensureHelperDex = tasks.register<Exec>("ensureHelperDex") {
-    description = "Builds assets/helper/helper.dex via tool/build_helper_dex.sh when missing."
+    description = "Builds assets/helper/helper.dex via tool/build_helper_dex.sh when missing or stale."
     workingDir = project.projectDir
     commandLine("bash", "../../tool/build_helper_dex.sh", "--skip-tests")
-    onlyIf { !helperDexFile.exists() }
+    onlyIf {
+        sourcesNewerThan(
+            helperDexFile,
+            project.file("../helper/src/main"),
+            project.file("../helper/proguard.pro"),
+            project.file("../../tool/build_helper_dex.sh"),
+        )
+    }
 }
 
 val ensureRustDataplane = tasks.register<Exec>("ensureRustDataplane") {
-    description = "Builds libvyspot_dataplane.so for $targetAbi when missing."
+    description = "Builds libvyspot_dataplane.so for $targetAbi when missing or stale."
     workingDir = project.projectDir
     commandLine("bash", "../../tool/build_rust_android.sh", targetAbi)
-    onlyIf { !rustDataplaneSoFile.exists() }
+    onlyIf {
+        sourcesNewerThan(
+            rustDataplaneSoFile,
+            project.file("../../rust/vyspot-dataplane/src"),
+            project.file("../../rust/vyspot-dataplane/Cargo.toml"),
+            project.file("../../rust/vyspot-dataplane/Cargo.lock"),
+            project.file("../../tool/build_rust_android.sh"),
+        )
+    }
 }
 
 tasks.named("preBuild") {

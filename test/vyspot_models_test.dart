@@ -47,6 +47,8 @@ const String _kContractSnapshotJson = '''
     "pairingInProgress": false,
     "writeSecureGranted": false,
     "rootAvailable": false,
+    "rootGranted": false,
+    "rootDetail": "",
     "probeSupported": false,
     "probeDetail": ""
   },
@@ -127,8 +129,7 @@ void main() {
         (expectedMap['settings'] as Map<String, dynamic>).keys.toSet(),
       );
       expect(
-        ((serialized['clients'] as List<dynamic>).first
-                as Map<String, dynamic>)
+        ((serialized['clients'] as List<dynamic>).first as Map<String, dynamic>)
             .keys
             .toSet(),
         ((expectedMap['clients'] as List<dynamic>).first
@@ -138,43 +139,106 @@ void main() {
       );
 
       expect(serialized, equals(expectedMap));
-      expect(
-        AppSnapshot.fromJsonString(parsed.toJsonString()),
-        equals(parsed),
+      expect(AppSnapshot.fromJsonString(parsed.toJsonString()), equals(parsed));
+    });
+
+    test(
+      'default constructors match contract defaults and tolerate missing keys',
+      () {
+        final emptyParsed = AppSnapshot.fromJson(const <String, dynamic>{});
+        const defaults = AppSnapshot();
+
+        expect(emptyParsed, equals(defaults));
+        expect(defaults.session.phase, 'idle');
+        expect(defaults.session.mtu, 1400);
+        expect(defaults.session.dnsTarget, '172.19.0.2:53');
+        expect(defaults.upstream.vpnDns, '172.19.0.2');
+        expect(defaults.privilege.activeSource, 'none');
+        expect(defaults.privilege.helperUid, -1);
+        expect(defaults.privilege.rootAvailable, isFalse);
+        expect(defaults.privilege.rootGranted, isFalse);
+        expect(defaults.privilege.rootDetail, '');
+        expect(defaults.doctor.notificationsGranted, isTrue);
+        expect(defaults.doctor.phantomKillerDisabled, isTrue);
+        expect(defaults.settings.channels, const <String>['wifi']);
+        expect(defaults.settings.upstreamMode, 'vpn');
+        expect(defaults.settings.socks5Host, '127.0.0.1');
+        expect(defaults.settings.socks5Port, 1080);
+        expect(defaults.settings.killSwitch, isTrue);
+        expect(defaults.settings.graceWindowMs, 3000);
+        expect(defaults.settings.customMtu, 1400);
+        expect(defaults.settings.blockDot853, isTrue);
+        expect(defaults.settings.udpNatMode, 'eim');
+        expect(defaults.settings.adbTcpPort, 5555);
+        expect(defaults.settings.fallbackPort, 10800);
+        expect(defaults.settings.themePreset, 'dynamic');
+        expect(defaults.settings.fontFamily, 'Rubik');
+        expect(defaults.settings.localeCode, 'system');
+
+        expect(AppSnapshot.fromJsonString('not-valid-json'), equals(defaults));
+        expect(AppSnapshot.fromJsonString(''), equals(defaults));
+      },
+    );
+
+    test('PrivilegeState round-trips rootGranted and rootDetail fields', () {
+      const original = PrivilegeState(
+        activeSource: 'root',
+        helperAlive: true,
+        helperUid: 0,
+        rootAvailable: true,
+        rootGranted: true,
+        rootDetail: 'Magisk 28.0 · UID 0',
       );
+      final parsed = PrivilegeState.fromJson(original.toJson());
+      expect(parsed, equals(original));
+      expect(parsed.hashCode, equals(original.hashCode));
+      expect(parsed.rootGranted, isTrue);
+      expect(parsed.rootDetail, 'Magisk 28.0 · UID 0');
+
+      final denied = original.copyWith(
+        rootGranted: false,
+        rootDetail: 'Denied by Magisk',
+      );
+      expect(denied.rootGranted, isFalse);
+      expect(denied.rootDetail, 'Denied by Magisk');
+      expect(denied == original, isFalse);
     });
 
-    test('default constructors match contract defaults and tolerate missing keys', () {
-      final emptyParsed = AppSnapshot.fromJson(const <String, dynamic>{});
-      const defaults = AppSnapshot();
+    test(
+      'NotificationPermissionResult and RootPermissionResult serialize cleanly',
+      () {
+        const notif = NotificationPermissionResult(
+          granted: false,
+          permanentlyDenied: true,
+        );
+        expect(NotificationPermissionResult.fromJson(notif.toJson()), notif);
+        expect(
+          NotificationPermissionResult.fromJson(notif.toJson()).hashCode,
+          notif.hashCode,
+        );
+        expect(
+          NotificationPermissionResult.fromJson(const <String, dynamic>{}),
+          const NotificationPermissionResult(
+            granted: false,
+            permanentlyDenied: false,
+          ),
+        );
 
-      expect(emptyParsed, equals(defaults));
-      expect(defaults.session.phase, 'idle');
-      expect(defaults.session.mtu, 1400);
-      expect(defaults.session.dnsTarget, '172.19.0.2:53');
-      expect(defaults.upstream.vpnDns, '172.19.0.2');
-      expect(defaults.privilege.activeSource, 'none');
-      expect(defaults.privilege.helperUid, -1);
-      expect(defaults.doctor.notificationsGranted, isTrue);
-      expect(defaults.doctor.phantomKillerDisabled, isTrue);
-      expect(defaults.settings.channels, const <String>['wifi']);
-      expect(defaults.settings.upstreamMode, 'vpn');
-      expect(defaults.settings.socks5Host, '127.0.0.1');
-      expect(defaults.settings.socks5Port, 1080);
-      expect(defaults.settings.killSwitch, isTrue);
-      expect(defaults.settings.graceWindowMs, 3000);
-      expect(defaults.settings.customMtu, 1400);
-      expect(defaults.settings.blockDot853, isTrue);
-      expect(defaults.settings.udpNatMode, 'eim');
-      expect(defaults.settings.adbTcpPort, 5555);
-      expect(defaults.settings.fallbackPort, 10800);
-      expect(defaults.settings.themePreset, 'dynamic');
-      expect(defaults.settings.fontFamily, 'Rubik');
-      expect(defaults.settings.localeCode, 'system');
-
-      expect(AppSnapshot.fromJsonString('not-valid-json'), equals(defaults));
-      expect(AppSnapshot.fromJsonString(''), equals(defaults));
-    });
+        const root = RootPermissionResult(
+          ok: true,
+          detail: 'KernelSU allowlist OK',
+        );
+        expect(RootPermissionResult.fromJson(root.toJson()), root);
+        expect(
+          RootPermissionResult.fromJson(root.toJson()).hashCode,
+          root.hashCode,
+        );
+        expect(
+          RootPermissionResult.fromJson(const <String, dynamic>{}),
+          const RootPermissionResult(ok: false, detail: ''),
+        );
+      },
+    );
 
     test('copyWith updates fields immutably', () {
       const base = VyspotSettings();
@@ -198,10 +262,7 @@ void main() {
     test('formats byte rates in Russian and English', () {
       expect(VyspotFormatters.formatSpeed(0, russian: true), '0 Б/с');
       expect(VyspotFormatters.formatSpeed(512, russian: false), '512 B/s');
-      expect(
-        VyspotFormatters.formatSpeed(1536, russian: true),
-        '1.5 КБ/с',
-      );
+      expect(VyspotFormatters.formatSpeed(1536, russian: true), '1.5 КБ/с');
       expect(
         VyspotFormatters.formatSpeed(2 * 1024 * 1024, russian: false),
         '2.0 MB/s',
@@ -225,43 +286,55 @@ void main() {
     });
 
     test('classifies physical client interfaces', () {
-      expect(
-        VyspotFormatters.formatClientInterface('wlan1'),
-        'Wi-Fi (wlan1)',
-      );
-      expect(
-        VyspotFormatters.formatClientInterface('rndis0'),
-        'USB (rndis0)',
-      );
-      expect(
-        VyspotFormatters.formatClientInterface('eth0'),
-        'Ethernet (eth0)',
-      );
+      expect(VyspotFormatters.formatClientInterface('wlan1'), 'Wi-Fi (wlan1)');
+      expect(VyspotFormatters.formatClientInterface('rndis0'), 'USB (rndis0)');
+      expect(VyspotFormatters.formatClientInterface('eth0'), 'Ethernet (eth0)');
     });
 
-    test('builds diagnostic report with error and logs without leaking secrets', () {
+    test(
+      'builds diagnostic report with error, root fields, and logs without leaking secrets',
+      () {
+        const snap = AppSnapshot(
+          session: SessionState(
+            phase: 'error',
+            errorCode: 'ERR_DATAPLANE_START_FAILED',
+            errorMessage: 'AsyncFd::register failed (fd=42)',
+          ),
+          privilege: PrivilegeState(
+            activeSource: 'root',
+            helperAlive: true,
+            helperUid: 0,
+            rootAvailable: true,
+            rootGranted: true,
+            rootDetail: 'su ok',
+          ),
+          settings: VyspotSettings(
+            socks5User: 'demo-user',
+            socks5Pass: 'super-secret-pass',
+          ),
+          logs: <String>['[00:28:01.123] Step 5/7 nativeStart'],
+        );
+        final report = VyspotFormatters.buildDiagnosticReport(snap);
+        expect(report, contains('ERR_DATAPLANE_START_FAILED'));
+        expect(report, contains('AsyncFd::register failed (fd=42)'));
+        expect(report, contains('rootAvail=true, rootGranted=true'));
+        expect(report, contains('rootDetail=su ok'));
+        expect(report, contains('[00:28:01.123] Step 5/7 nativeStart'));
+        expect(report, isNot(contains('super-secret-pass')));
+      },
+    );
+
+    test('omits rootDetail in diagnostic report when empty', () {
       const snap = AppSnapshot(
-        session: SessionState(
-          phase: 'error',
-          errorCode: 'ERR_DATAPLANE_START_FAILED',
-          errorMessage: 'AsyncFd::register failed (fd=42)',
-        ),
         privilege: PrivilegeState(
-          activeSource: 'adb',
-          helperAlive: true,
-          helperUid: 2000,
+          rootAvailable: false,
+          rootGranted: false,
+          rootDetail: '',
         ),
-        settings: VyspotSettings(
-          socks5User: 'demo-user',
-          socks5Pass: 'super-secret-pass',
-        ),
-        logs: <String>['[00:28:01.123] Step 5/7 nativeStart'],
       );
       final report = VyspotFormatters.buildDiagnosticReport(snap);
-      expect(report, contains('ERR_DATAPLANE_START_FAILED'));
-      expect(report, contains('AsyncFd::register failed (fd=42)'));
-      expect(report, contains('[00:28:01.123] Step 5/7 nativeStart'));
-      expect(report, isNot(contains('super-secret-pass')));
+      expect(report, contains('rootAvail=false, rootGranted=false'));
+      expect(report, isNot(contains('rootDetail=')));
     });
   });
 
@@ -273,6 +346,18 @@ void main() {
       expect(initial, equals(const AppSnapshot()));
       expect(await platform.getSystemThemeSeed(), isNull);
       expect(await platform.stopSession(), isFalse);
+      expect(
+        await platform.requestNotificationPermission(),
+        const NotificationPermissionResult(
+          granted: false,
+          permanentlyDenied: false,
+        ),
+      );
+      expect(await platform.openNotificationSettings(), isFalse);
+      expect(
+        await platform.requestRootPermission(),
+        const RootPermissionResult(ok: false, detail: ''),
+      );
     });
   });
 }

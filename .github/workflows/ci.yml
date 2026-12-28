@@ -1,9 +1,23 @@
-name: CI and APK Build
+name: CI and Nightly Build
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'fastlane/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'fastlane/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'LICENSE'
   workflow_dispatch:
 
 permissions:
@@ -11,15 +25,11 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  FLUTTER_VERSION: '3.50.0'
-  NDK_VERSION: '28.2.13676358'
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust-dataplane:
-    name: Rust Dataplane (Test & Clippy)
+    name: Rust Dataplane (Fmt, Test & Clippy)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -27,17 +37,33 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy,rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/vyspot-dataplane
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path rust/vyspot-dataplane/Cargo.toml --check
 
       - name: Run cargo test
         run: cargo test --manifest-path rust/vyspot-dataplane/Cargo.toml
 
       - name: Run cargo clippy
         run: cargo clippy --manifest-path rust/vyspot-dataplane/Cargo.toml --all-targets -- -D warnings
+
+  lint-scripts:
+    name: Lint Shell Scripts & Release Tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run shellcheck
+        run: shellcheck tool/*.sh tool/release/*.sh
+
+      - name: Run release tool unit tests
+        run: python3 -m unittest discover -s tool/release -v
 
   build-android:
     name: Verify & Build Android APKs (arm64-v8a & armeabi-v7a)
@@ -46,40 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Install Android SDK packages and NDK
-        run: |
-          SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
-          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Set up Rust for Android targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust/vyspot-dataplane
-
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+      - name: Set up Android, Rust, and Flutter toolchain
+        uses: ./.github/actions/setup-android-rust-flutter
 
       - name: Build and test helper.dex (UID 2000)
         run: bash tool/build_helper_dex.sh
@@ -87,9 +81,10 @@ jobs:
       - name: Cross-compile Rust dataplane (.so)
         run: bash tool/build_rust_android.sh all
 
-      - name: Analyze and test Flutter & kequi
+      - name: Format, analyze, and test Flutter & kequi
         run: |
           flutter pub get
+          dart format --output=none --set-exit-if-changed lib test packages/kequi/lib packages/kequi/test
           flutter analyze --no-fatal-infos
           flutter test
           flutter test packages/kequi
@@ -99,38 +94,118 @@ jobs:
           flutter build apk --debug --config-only
           ./android/gradlew -p android :app:testDebugUnitTest
 
-      - name: Extract app version
-        id: ver
+      - name: Build & verify shrunk per-ABI APKs
         run: |
-          APP_VER="$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -n 1)"
-          if [[ -z "$APP_VER" ]]; then
-            echo "ERROR: Could not parse version from pubspec.yaml" >&2
-            exit 1
-          fi
-          echo "version=${APP_VER}" >> "$GITHUB_OUTPUT"
-
-      - name: Build arm64-v8a release APK (unsigned/debug-fallback)
-        run: |
+          set -euo pipefail
           mkdir -p dist
-          flutter build apk --release --target-platform android-arm64
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/vyspot-${{ steps.ver.outputs.version }}-arm64-v8a.apk"
-          unzip -l "dist/vyspot-${{ steps.ver.outputs.version }}-arm64-v8a.apk" | grep "lib/arm64-v8a/libvyspot_dataplane.so"
-          unzip -l "dist/vyspot-${{ steps.ver.outputs.version }}-arm64-v8a.apk" | grep "assets/helper/helper.dex"
-          ! unzip -l "dist/vyspot-${{ steps.ver.outputs.version }}-arm64-v8a.apk" | grep -E "lib/(armeabi-v7a|x86|x86_64)/"
 
-      - name: Build armeabi-v7a release APK (unsigned/debug-fallback)
-        run: |
-          flutter build apk --release --target-platform android-arm
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/vyspot-${{ steps.ver.outputs.version }}-armeabi-v7a.apk"
-          unzip -l "dist/vyspot-${{ steps.ver.outputs.version }}-armeabi-v7a.apk" | grep "lib/armeabi-v7a/libvyspot_dataplane.so"
-          unzip -l "dist/vyspot-${{ steps.ver.outputs.version }}-armeabi-v7a.apk" | grep "assets/helper/helper.dex"
-          ! unzip -l "dist/vyspot-${{ steps.ver.outputs.version }}-armeabi-v7a.apk" | grep -E "lib/(arm64-v8a|x86|x86_64)/"
+          bash tool/shrink_apk.sh arm64-v8a dist/vyspot-nightly-arm64-v8a.apk
+          bash tool/shrink_apk.sh armeabi-v7a dist/vyspot-nightly-armeabi-v7a.apk
+
+          APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+
+          verify_apk() {
+            local apk="$1"
+            local abi="$2"
+
+            unzip -l "${apk}" | grep -q "lib/${abi}/libvyspot_dataplane.so"
+            unzip -l "${apk}" | grep -q "lib/${abi}/libcpu_affinity.so"
+            unzip -l "${apk}" | grep -q "assets/helper/helper.dex"
+
+            if [[ "${abi}" == "arm64-v8a" ]]; then
+              ! unzip -l "${apk}" | grep -qE "lib/(armeabi-v7a|x86|x86_64)/"
+            else
+              ! unzip -l "${apk}" | grep -qE "lib/(arm64-v8a|x86|x86_64)/"
+            fi
+
+            "${APKSIGNER}" verify --verbose "${apk}"
+
+            if [[ "${abi}" == "arm64-v8a" ]]; then
+              local tmp_dir
+              tmp_dir="$(mktemp -d)"
+              unzip -q -j "${apk}" \
+                "lib/arm64-v8a/libvyspot_dataplane.so" \
+                "lib/arm64-v8a/libcpu_affinity.so" \
+                -d "${tmp_dir}"
+              for so_name in libvyspot_dataplane.so libcpu_affinity.so; do
+                local so_path="${tmp_dir}/${so_name}"
+                echo "Checking 16 KB ELF LOAD alignment for ${so_name}:"
+                readelf -lW "${so_path}" | grep -E '^[[:space:]]*LOAD[[:space:]]'
+                while IFS= read -r align; do
+                  if (( align < 0x4000 )); then
+                    echo "ERROR: ${so_name} has LOAD alignment ${align} (< 0x4000)" >&2
+                    rm -rf "${tmp_dir}"
+                    exit 1
+                  fi
+                done < <(readelf -lW "${so_path}" | awk '$1 == "LOAD" { print $NF }')
+              done
+              rm -rf "${tmp_dir}"
+            fi
+          }
+
+          verify_apk dist/vyspot-nightly-arm64-v8a.apk arm64-v8a
+          verify_apk dist/vyspot-nightly-armeabi-v7a.apk armeabi-v7a
+
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh dist/
 
       - name: Upload built APKs
         uses: actions/upload-artifact@v4
         with:
-          name: vyspot-${{ steps.ver.outputs.version }}-android-apks
+          name: vyspot-nightly-android-apks
           path: dist/
           if-no-files-found: error
+
+  nightly-release:
+    name: Update Rolling Nightly Pre-Release
+    needs: [rust-dataplane, lint-scripts, build-android]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download built nightly APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: vyspot-nightly-android-apks
+          path: dist
+
+      - name: Generate nightly release notes
+        id: notes
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          SIGNED_MODE: debug-fallback
+        run: python3 tool/release/make_notes.py --nightly dist > notes.md
+
+      - name: Move nightly tag and update GitHub Pre-Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TITLE: ${{ steps.notes.outputs.name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly "${GITHUB_SHA}"
+          git push -f origin refs/tags/nightly
+
+          TITLE="${RELEASE_TITLE:-vyspot Nightly (${GITHUB_SHA:0:7})}"
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly dist/* --clobber
+            gh release edit nightly \
+              --title "${TITLE}" \
+              --notes-file notes.md \
+              --prerelease \
+              --latest=false
+          else
+            gh release create nightly dist/* \
+              --title "${TITLE}" \
+              --notes-file notes.md \
+              --prerelease \
+              --latest=false
+          fi

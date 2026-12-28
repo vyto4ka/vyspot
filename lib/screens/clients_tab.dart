@@ -9,10 +9,7 @@ import '../providers/vyspot_providers.dart';
 import '../utils/formatters.dart';
 
 class ClientsTab extends ConsumerWidget {
-  const ClientsTab({
-    super.key,
-    required this.bottomClearance,
-  });
+  const ClientsTab({super.key, required this.bottomClearance});
 
   final double bottomClearance;
 
@@ -225,9 +222,7 @@ class _FallbackEndpointCard extends StatelessWidget {
         children: <Widget>[
           Text(
             l10n.fallbackCardTitle,
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: scheme.primary,
-            ),
+            style: theme.textTheme.labelLarge?.copyWith(color: scheme.primary),
           ),
           const SizedBox(height: ExpressiveSpacing.small),
           Row(

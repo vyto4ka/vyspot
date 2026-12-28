@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.vyto4ka.vyspot.service.DoctorSnapshot
 import com.vyto4ka.vyspot.service.UpstreamMonitor
@@ -37,7 +38,11 @@ object ServiceDoctor {
             false
         }
 
-        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val notificationsEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
+
+        val postNotificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
@@ -45,6 +50,8 @@ object ServiceDoctor {
         } else {
             true
         }
+
+        val notificationsGranted = notificationsEnabled && postNotificationsGranted
 
         val phantomKillerDisabled = isPhantomProcessKillerDisabled(context)
         val brand = Build.BRAND ?: ""
@@ -86,6 +93,27 @@ object ServiceDoctor {
         }
         val normalized = rawFlag.trim().lowercase()
         return normalized == "false" || normalized == "0"
+    }
+
+    fun openNotificationSettings(context: Context): Boolean {
+        val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = runCatching {
+            context.startActivity(notifIntent)
+            true
+        }.getOrDefault(false)
+        if (opened) return true
+
+        val detailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(detailsIntent)
+            true
+        }.getOrDefault(false)
     }
 
     fun requestIgnoreBatteryOptimizations(context: Context): Boolean {

@@ -73,6 +73,38 @@ final systemThemeSeedProvider =
       SystemThemeSeedNotifier.new,
     );
 
+class HasNativeSnapshotNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void markLoaded() {
+    if (!state) {
+      state = true;
+    }
+  }
+}
+
+final hasNativeSnapshotProvider =
+    NotifierProvider<HasNativeSnapshotNotifier, bool>(
+      HasNativeSnapshotNotifier.new,
+    );
+
+class NotificationDialogOpenNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setOpen(bool open) {
+    if (state != open) {
+      state = open;
+    }
+  }
+}
+
+final notificationDialogOpenProvider =
+    NotifierProvider<NotificationDialogOpenNotifier, bool>(
+      NotificationDialogOpenNotifier.new,
+    );
+
 class AppSnapshotNotifier extends Notifier<AppSnapshot> {
   StreamSubscription<AppSnapshot>? _subscription;
   bool _disposed = false;
@@ -148,6 +180,7 @@ class AppSnapshotNotifier extends Notifier<AppSnapshot> {
         ? state.settings
         : initial.settings;
     state = initial.copyWith(settings: effectiveSettings);
+    ref.read(hasNativeSnapshotProvider.notifier).markLoaded();
     _persistSettings(effectiveSettings);
   }
 
@@ -158,6 +191,7 @@ class AppSnapshotNotifier extends Notifier<AppSnapshot> {
         ? state.settings
         : incoming.settings;
     state = incoming.copyWith(settings: effectiveSettings);
+    ref.read(hasNativeSnapshotProvider.notifier).markLoaded();
     if (!_localSettingsPinned) {
       _persistSettings(incoming.settings);
     }
@@ -166,7 +200,9 @@ class AppSnapshotNotifier extends Notifier<AppSnapshot> {
   void _persistSettings(VyspotSettings settings) {
     final prefs = ref.read(sharedPreferencesProvider);
     if (prefs == null) return;
-    unawaited(prefs.setString(kCachedSettingsKey, jsonEncode(settings.toJson())));
+    unawaited(
+      prefs.setString(kCachedSettingsKey, jsonEncode(settings.toJson())),
+    );
   }
 
   Future<void> updateSettings(VyspotSettings next) async {
@@ -238,18 +274,12 @@ class AppSnapshotNotifier extends Notifier<AppSnapshot> {
 
   Future<void> stopSession() async {
     final revBefore = _revision;
-    state = state.copyWith(
-      session: state.session.copyWith(phase: 'stopping'),
-    );
+    state = state.copyWith(session: state.session.copyWith(phase: 'stopping'));
     final ok = await ref.read(vyspotPlatformProvider).stopSession();
     if (_disposed) return;
     if (ok && _revision == revBefore) {
       state = state.copyWith(
-        session: state.session.copyWith(
-          phase: 'idle',
-          rxBps: 0,
-          txBps: 0,
-        ),
+        session: state.session.copyWith(phase: 'idle', rxBps: 0, txBps: 0),
       );
     }
   }
@@ -263,6 +293,7 @@ class AppSnapshotNotifier extends Notifier<AppSnapshot> {
     state = incoming.copyWith(
       settings: _localSettingsPinned ? state.settings : incoming.settings,
     );
+    ref.read(hasNativeSnapshotProvider.notifier).markLoaded();
   }
 
   Future<void> runProbe() async {
@@ -283,6 +314,49 @@ class AppSnapshotNotifier extends Notifier<AppSnapshot> {
     }
     return granted;
   }
+
+  Future<RootPermissionResult> requestRootPermission() async {
+    final revBefore = _revision;
+    final result = await ref
+        .read(vyspotPlatformProvider)
+        .requestRootPermission();
+    if (_disposed) return result;
+    if (result.ok) {
+      state = state.copyWith(
+        privilege: state.privilege.copyWith(
+          rootAvailable: true,
+          rootGranted: true,
+          rootDetail: result.detail,
+        ),
+      );
+      if (_revision == revBefore) {
+        await refreshSnapshot();
+      }
+    } else {
+      state = state.copyWith(
+        privilege: state.privilege.copyWith(
+          rootGranted: false,
+          rootDetail: result.detail,
+        ),
+      );
+    }
+    return result;
+  }
+
+  Future<NotificationPermissionResult> requestNotificationPermission() async {
+    final result = await ref
+        .read(vyspotPlatformProvider)
+        .requestNotificationPermission();
+    if (!_disposed) {
+      state = state.copyWith(
+        doctor: state.doctor.copyWith(notificationsGranted: result.granted),
+      );
+    }
+    return result;
+  }
+
+  Future<bool> openNotificationSettings() =>
+      ref.read(vyspotPlatformProvider).openNotificationSettings();
 
   Future<bool> startWirelessAdbPairing() async {
     final started = await ref

@@ -1,0 +1,11 @@
+vyspot is an open-source (AGPL-3.0) app for transparent rootless VPN sharing on Android over the built-in Wi-Fi Hotspot, USB tethering (RNDIS / NCM), and USB-C Ethernet.
+
+Connected client devices need no proxy configuration or companion apps: transit traffic is routed into an isolated Android TestNetwork, terminated by a fast Rust userspace dataplane (smoltcp + tokio), and forwarded through the active system VPN (including Lemonochka/keqdroid) with normalized TTL = 64 (HLIM = 64).
+
+Key features:
+• Transparent system VpnService routing with deep keqdroid integration (MTU 1400, DNS 172.19.0.2 with FakeDNS / FakeIP support, OwnerGuard and split-tunnel compatibility).
+• SOCKS5 Upstream mode (127.0.0.1:1080) to keep the phone itself off VPN while transparently forwarding hotspot clients through keqdroid's LAN proxy.
+• Local Proxy Fallback (SOCKS5 + HTTP CONNECT + /proxy.pac) for older Android releases or setups without UID 2000 privileges.
+• Atomic Kill Switch (EgressGate), two-step Self-Probe, and hot re-pinning on node switch.
+• Flexible UID 2000 backends: external Shizuku (Shizuku-API), built-in Wireless ADB with one-time 6-digit PIN entry in the notification shade (no BIND_ACCESSIBILITY_SERVICE or QUERY_ALL_PACKAGES), or Root.
+• Material 3 Expressive interface powered by kequi with Material You, AMOLED Black, and Russian/English localization.

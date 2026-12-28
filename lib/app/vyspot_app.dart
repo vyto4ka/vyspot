@@ -10,6 +10,7 @@ import '../providers/vyspot_providers.dart';
 import '../screens/clients_tab.dart';
 import '../screens/dashboard_tab.dart';
 import '../screens/settings_tab.dart';
+import '../widgets/notification_permission_dialog.dart';
 import 'vyspot_theme.dart';
 
 class VyspotApp extends ConsumerStatefulWidget {
@@ -26,8 +27,7 @@ class _VyspotAppState extends ConsumerState<VyspotApp> {
   void initState() {
     super.initState();
     _lifecycleListener = AppLifecycleListener(
-      onShow: () =>
-          ref.read(uiForegroundProvider.notifier).setForeground(true),
+      onShow: () => ref.read(uiForegroundProvider.notifier).setForeground(true),
       onResume: () =>
           ref.read(uiForegroundProvider.notifier).setForeground(true),
       onHide: () =>
@@ -108,6 +108,8 @@ class VyspotShell extends ConsumerStatefulWidget {
 
 class _VyspotShellState extends ConsumerState<VyspotShell> {
   int? _lastSyncedSurfaceArgb;
+  bool _promptedThisForeground = false;
+  bool _promptScheduled = false;
 
   void _syncSurfaceIfNeeded(Color surface) {
     final argb = surface.toARGB32();
@@ -120,11 +122,42 @@ class _VyspotShellState extends ConsumerState<VyspotShell> {
     });
   }
 
+  void _maybePromptNotifications({
+    required bool hasNativeSnapshot,
+    required bool notificationsGranted,
+    required bool isForeground,
+  }) {
+    if (!isForeground) {
+      _promptedThisForeground = false;
+      return;
+    }
+    if (!hasNativeSnapshot || notificationsGranted) {
+      return;
+    }
+    if (_promptedThisForeground || _promptScheduled) {
+      return;
+    }
+    _promptScheduled = true;
+    _promptedThisForeground = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _promptScheduled = false;
+      if (!mounted) return;
+      if (!ref.read(hasNativeSnapshotProvider)) return;
+      if (!ref.read(uiForegroundProvider)) return;
+      if (ref.read(appSnapshotProvider).doctor.notificationsGranted) return;
+      unawaited(showNotificationPermissionDialog(context: context, ref: ref));
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final selectedTab = ref.watch(selectedTabProvider);
     final isForeground = ref.watch(uiForegroundProvider);
+    final hasNativeSnapshot = ref.watch(hasNativeSnapshotProvider);
+    final notificationsGranted = ref.watch(
+      appSnapshotProvider.select((s) => s.doctor.notificationsGranted),
+    );
     final sessionActive = ref.watch(
       appSnapshotProvider.select((s) => s.session.isActive),
     );
@@ -133,7 +166,27 @@ class _VyspotShellState extends ConsumerState<VyspotShell> {
     );
     final scheme = Theme.of(context).colorScheme;
 
+    ref.listen<bool>(uiForegroundProvider, (previous, next) {
+      if (!next) {
+        _promptedThisForeground = false;
+      } else if (previous == false) {
+        _maybePromptNotifications(
+          hasNativeSnapshot: ref.read(hasNativeSnapshotProvider),
+          notificationsGranted: ref
+              .read(appSnapshotProvider)
+              .doctor
+              .notificationsGranted,
+          isForeground: true,
+        );
+      }
+    });
+
     _syncSurfaceIfNeeded(scheme.surface);
+    _maybePromptNotifications(
+      hasNativeSnapshot: hasNativeSnapshot,
+      notificationsGranted: notificationsGranted,
+      isForeground: isForeground,
+    );
 
     final width = MediaQuery.sizeOf(context).width;
     final useRail = TvFocus.enabled || width >= WindowBreakpoints.expanded;
@@ -150,10 +203,7 @@ class _VyspotShellState extends ConsumerState<VyspotShell> {
         label: l10n.navClients,
         badge: hasClients,
       ),
-      KequiNavDestination(
-        icon: Icons.tune_rounded,
-        label: l10n.navSettings,
-      ),
+      KequiNavDestination(icon: Icons.tune_rounded, label: l10n.navSettings),
     ];
 
     final bottomClearance = useRail

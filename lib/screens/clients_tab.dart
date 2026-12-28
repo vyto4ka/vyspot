@@ -102,7 +102,7 @@ class ClientsTab extends ConsumerWidget {
                 tabular: _tabular,
               ),
               _BridgeRow(
-                label: '${l10n.bridgeTtl} = 64',
+                label: l10n.bridgeTtl,
                 value: 'TTL ${l10n.bridgeTtlValue}',
                 tabular: _tabular,
               ),
@@ -116,9 +116,18 @@ class ClientsTab extends ConsumerWidget {
               ),
               _BridgeRow(
                 label: l10n.bridgeTrafficTotal,
-                value:
-                    '↓ ${VyspotFormatters.formatBytes(session.rxBytes, russian: isRu)} · '
-                    '↑ ${VyspotFormatters.formatBytes(session.txBytes, russian: isRu)}',
+                value: '',
+                valueWidget: _TrafficSummaryValue(
+                  rxText: VyspotFormatters.formatBytes(
+                    session.rxBytes,
+                    russian: isRu,
+                  ),
+                  txText: VyspotFormatters.formatBytes(
+                    session.txBytes,
+                    russian: isRu,
+                  ),
+                  tabular: _tabular,
+                ),
                 tabular: _tabular,
                 isLast: true,
               ),
@@ -306,11 +315,13 @@ class _BridgeRow extends StatelessWidget {
     required this.label,
     required this.value,
     required this.tabular,
+    this.valueWidget,
     this.isLast = false,
   });
 
   final String label;
   final String value;
+  final Widget? valueWidget;
   final List<FontFeature> tabular;
   final bool isLast;
 
@@ -338,15 +349,17 @@ class _BridgeRow extends StatelessWidget {
               const SizedBox(width: ExpressiveSpacing.small),
               Expanded(
                 flex: 6,
-                child: Text(
-                  value,
-                  textAlign: TextAlign.end,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurface,
-                    fontWeight: FontWeight.w500,
-                    fontFeatures: tabular,
-                  ),
-                ),
+                child:
+                    valueWidget ??
+                    Text(
+                      value,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: tabular,
+                      ),
+                    ),
               ),
             ],
           ),
@@ -356,6 +369,43 @@ class _BridgeRow extends StatelessWidget {
             height: 1,
             color: scheme.outlineVariant.withValues(alpha: 0.4),
           ),
+      ],
+    );
+  }
+}
+
+class _TrafficSummaryValue extends StatelessWidget {
+  const _TrafficSummaryValue({
+    required this.rxText,
+    required this.txText,
+    required this.tabular,
+  });
+
+  final String rxText;
+  final String txText;
+  final List<FontFeature> tabular;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final style = theme.textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurface,
+      fontWeight: FontWeight.w500,
+      fontFeatures: tabular,
+    );
+
+    return Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 4,
+      runSpacing: 2,
+      children: <Widget>[
+        Icon(Icons.arrow_downward_rounded, size: 14, color: scheme.primary),
+        Text(rxText, style: style),
+        Text('·', style: style?.copyWith(color: scheme.onSurfaceVariant)),
+        Icon(Icons.arrow_upward_rounded, size: 14, color: scheme.secondary),
+        Text(txText, style: style),
       ],
     );
   }

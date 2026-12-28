@@ -1,121 +1,111 @@
+<div align="center">
+
+<img src="docs/images/icon.png" width="96" alt="vyspot">
+
+# vyspot
+
+**Прозрачная раздача VPN на Android через Wi-Fi, USB и Ethernet без root-прав**
+
+[![Release](https://img.shields.io/github/v/release/vyto4ka/vyspot?label=release&color=1F7A5C)](../../releases/latest)
+[![Nightly](https://img.shields.io/github/v/release/vyto4ka/vyspot?include_prereleases&label=nightly&color=FC7109)](../../releases/tag/nightly)
+![Android](https://img.shields.io/badge/Android-8.0%2B-14523B)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-386A20)](LICENSE)
+
+[Скачать](../../releases/latest) · [Ночные сборки](../../releases/tag/nightly) · [Возможности](#возможности) · [Установка](#установка) · [Сборка](#сборка-из-исходников) · [Документация](#документация) · [История изменений](CHANGELOG.md)
+
+</div>
+
 <p align="center">
-  <img src="docs/images/icon.png" alt="vyspot icon" width="120" />
+  <img src="docs/images/dashboard-active.png" width="260" alt="Главный экран vyspot во время активной раздачи VPN">&nbsp;&nbsp;
+  <img src="docs/images/clients-active.png" width="260" alt="Список подключённых клиентов и параметры сетевого моста">&nbsp;&nbsp;
+  <img src="docs/images/settings-amoled.png" width="260" alt="Настройки vyspot в теме AMOLED Pure Black">
+  <br>
+  <sub>Главный экран (активная раздача) · Клиенты и параметры моста · Настройки (AMOLED Black)</sub>
 </p>
 
-<h1 align="center">vyspot</h1>
+Стандартная раздача интернета в Android отправляет трафик подключённых устройств по отдельной таблице маршрутизации напрямую в мобильный интерфейс, обходя активный VPN и уменьшая TTL пакетов на единицу. vyspot поднимает изолированный системный интерфейс TestNetwork через привилегии UID 2000 (Shizuku, встроенный Wireless ADB или Root) и переводит штатный TetheringManager на него.
 
-<p align="center">
-  Прозрачная раздача VPN без root-прав на Android через штатную точку доступа Wi-Fi, USB-модем (RNDIS / NCM) и USB-C Ethernet с маршрутизацией трафика в <a href="https://github.com/Lemonochka/keqdroid">Lemonochka/keqdroid</a> или любой системный <code>VpnService</code> и нормализацией <code>TTL = 64</code> (<code>HLIM = 64</code>).
-</p>
+Устройства, подключённые по Wi-Fi, USB или Ethernet, получают обычные адреса по DHCP и SLAAC без настройки прокси и установки клиентов. Весь их трафик обрабатывается встроенным userspace-стеком на Rust внутри процесса приложения, уходит в системный VPN (включая [keqdroid](https://github.com/Lemonochka/keqdroid)) с нормализованным TTL 64 и HLIM 64, перехватывает DNS на внутренний резолвер и корректно работает с правилами раздельного туннелирования.
 
-<p align="center">
-  <a href="https://github.com/vyto4ka/vyspot/actions/workflows/ci.yml"><img src="https://github.com/vyto4ka/vyspot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/vyto4ka/vyspot/releases/latest"><img src="https://img.shields.io/github/v/release/vyto4ka/vyspot?label=release" alt="Latest Release" /></a>
-  <a href="https://github.com/vyto4ka/vyspot/releases/tag/nightly"><img src="https://img.shields.io/badge/nightly-pre--release-orange" alt="Nightly" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0" /></a>
-</p>
+## Возможности
 
-## Скачать
+### Режимы раздачи
+- Прозрачный мост в системный VPN или keqdroid TUN. Проверяет, не исключён ли сам vyspot из раздельного туннелирования, с помощью двухшаговой проверки Self-Probe, мгновенно перекрывает трафик через EgressGate при обрыве VPN и переподключает сокеты при смене узла.
+- Раздача через SOCKS5 прокси keqdroid (127.0.0.1:1080). Сам смартфон при этом выходит в сеть напрямую без VPN, а весь трафик подключённых к точке доступа устройств прозрачно идёт через прокси keqdroid (TCP CONNECT и UDP ASSOCIATE).
+- Резервный локальный прокси (SOCKS5, HTTP CONNECT и автоконфигурация /proxy.pac на одном порту) для старых прошивок без TestNetwork или работы без привилегий UID 2000.
+- Работа по штатной точке доступа Wi-Fi, USB-модему (RNDIS / NCM) и USB-C Ethernet, нормализация TTL 64 и HLIM 64, перехват DNS 53 с поддержкой FakeIP и блокировка клиентского DNS-over-TLS на порту 853.
 
-Готовые сборки публикуются в разделе **[Релизы (Releases)](https://github.com/vyto4ka/vyspot/releases)** в двух каналах:
+### Источники привилегий
+- Внешний Shizuku, Shizuku-Next, ShizukuPlus, Stellar, AxManager или Sui. Подключение в один тап без перезапуска adbd.
+- Встроенный Wireless ADB. Однократный ручной ввод 6-значного кода сопряжения прямо в уведомлении шторки без служб специальных возможностей и лишних разрешений, с холодным стартом после перезагрузки без Wi-Fi на Android 11–16 и скрытием меню разработчика для банковских приложений.
+- Root-доступ для Magisk, KernelSU, KernelSU-Next, SukiSU, APatch и SuperSU с интерактивным запросом прав и поддержкой глобального пространства монтирования.
 
-- **Стабильные релизы (`vX.Y.Z`)** — **[Latest Release](https://github.com/vyto4ka/vyspot/releases/latest)**: выпускаются вручную по мере накопления изменений с подробным описанием из [CHANGELOG.md](CHANGELOG.md).
-- **Ночные сборки (`nightly`)** — **[Nightly Pre-Release](https://github.com/vyto4ka/vyspot/releases/tag/nightly)**: обновляемая rolling-сборка на каждый кодовый коммит в ветку `main` со списком коммитов с последнего стабильного релиза (помечена как `pre-release` и не перекрывает `Latest Release`).
+### Интерфейс и диагностика
+- Material 3 Expressive, динамические цвета Material You, цветовые пресеты, чистый чёрный режим AMOLED Pure Black, выбор шрифта, русский и английский языки.
+- Мониторинг активных TCP/UDP-потоков, скоростей, таблицы клиентов ARP/NDP и проверка разрешений, уведомлений и ограничений батареи в Service Doctor.
+- Встроенный журнал запуска и копирование полного диагностического отчёта без секретов в одно нажатие.
 
-Состав файлов в каждом релизе:
+## Установка
 
-- `vyspot-<version>-arm64-v8a.apk` — для большинства современных 64-битных Android-устройств (рекомендуется);
-- `vyspot-<version>-armeabi-v7a.apk` — для старых и бюджетных устройств с 32-битным Android;
-- `SHA256SUMS.txt` — контрольные суммы файлов релиза.
+Стабильные версии публикуются на странице [релизов](../../releases/latest), а свежие сборки с каждого коммита в main автоматически обновляются в предварительном выпуске [nightly](../../releases/tag/nightly).
 
-> Предварительные сборки `0.0.x` (и `nightly`) без настроенного релизного keystore подписываются стандартным debug-ключом Android SDK — при переходе на боевую подпись потребуется переустановка поверх тестовой версии.
+Скачайте файл под архитектуру устройства и установите APK:
+- arm64-v8a для большинства современных 64-битных смартфонов Android;
+- armeabi-v7a для старых и бюджетных 32-битных устройств.
 
-## Как это работает
+Контрольные суммы лежат рядом в SHA256SUMS.txt. Прозрачный режим TestNetwork требует Android 13–17 (либо Android 11–12L при наличии API setPreferTestNetworks); резервный прокси работает начиная с Android 8.0.
 
-Стандартный Android Tethering отправляет транзитный трафик подключённых устройств по отдельной таблице маршрутизации напрямую в мобильный интерфейс (`rmnet_data`), минуя активный `VpnService` и уменьшая `TTL` клиентских пакетов на единицу.
+Предварительные сборки 0.0.x пока подписываются стандартным debug-ключом Android SDK. После перехода на постоянный релизный ключ потребуется переустановка поверх тестовой версии.
 
-`vyspot` поднимает изолированный системный `TestNetwork` (`testtunN`) через привилегии `UID 2000` (ADB / Shizuku) и переключает штатный `TetheringManager` на него вызовом `setPreferTestNetworks(true)`:
-
-1. Подключённые по Wi-Fi, USB или Ethernet устройства получают обычные настройки по DHCP / SLAAC без установки прокси или клиентских программ.
-2. Ядро Android заворачивает транзитный трафик клиентов в `testtunN` (`MTU 1400` под `keqdroid`).
-3. Высокопроизводительный userspace-стек `libvyspot_dataplane.so` (Rust, `smoltcp` + `tokio`), работающий в пространстве `App UID`, терминирует TCP (с `MSS Clamping`) и UDP NAT, перехватывает DNS `*:53` на внутренний резолвер `keqdroid` (`172.19.0.2:53` с сохранением `FakeDNS / FakeIP`), блокирует клиентский `DoT (:853)` и привязывает исходящие сокеты к сети VPN через NDK `android_setsocknetwork(vpnHandle, fd)`.
-4. Весь исходящий трафик уходит с телефона от лица процесса `com.vyto4ka.vyspot` с нормализованным `TTL = 64` (`HLIM = 64`), корректно проходит `OwnerGuard` в `keqdroid` и поддерживает отдельные правила маршрутизации для раздачи.
-
-## Основные режимы работы
-
-- **Системный VPN / keqdroid TUN:** основной прозрачный режим. Включает двухшаговый `Self-Probe` для защиты от блокировки `keqdroid:outside-vpn` при раздельном туннелировании, атомарный `EgressGate` Kill Switch (`< 1 мс`) и горячее переподключение при смене ноды (`Hot Re-pinning`).
-- **SOCKS5 прокси keqdroid (`127.0.0.1:1080`):** сценарий, при котором сам смартфон ходит в сеть напрямую без VPN, а весь трафик клиентов хотспота прозрачно заворачивается через `testtunN` в порт `LAN прокси` (`CONNECT` + `UDP ASSOCIATE`) запущенного `keqdroid`.
-- **Local Proxy Fallback:** резервный локальный сервер `SOCKS5 + HTTP CONNECT + /proxy.pac` на одном порту для устройств на старых версиях Android без `setPreferTestNetworks` или без доступа к `UID 2000`.
-
-## Источники привилегий UID 2000
-
-- **Внешний Shizuku (`Shizuku-API`):** запуск в один тап при установленном `Shizuku`, `Shizuku-Next`, `ShizukuPlus`, `Stellar`, `AxManager` или `Sui` (без перезапуска `adbd`).
-- **Встроенный Wireless ADB:** автономная работа без сторонних менеджеров. Требует однократного ручного ввода 6-значного кода сопряжения прямо в уведомлении шторки (приложение не использует `BIND_ACCESSIBILITY_SERVICE` и `QUERY_ALL_PACKAGES`), поддерживает холодный старт после перезагрузки без подключения к Wi-Fi на Android 11–16 и скрытие пункта «Для разработчиков» для банковских приложений.
-- **Root (`su`):** прямой запуск `helper.dex` на рутованных устройствах.
-
-## Стек и структура проекта
-
-- `lib/` и `packages/kequi/` — интерфейс на Flutter 3.50+ / Riverpod 3 и автономном UI-модуле `kequi` (Material 3 Expressive, GLSL-шейдеры, Material You, AMOLED Black, локализация RU / EN).
-- `android/app/` — Kotlin `VyspotForegroundService`, `UpstreamMonitor`, `PrivilegeCoordinator`, встроенный клиент `libadb-android`, `ServiceDoctor`, `HotspotQuickTileService` и нативный `cpu_affinity.c`.
-- `android/helper/` — изолированный модуль управления `TestNetworkManager` и `TetheringManager` на чистой Java 17, компилируемый через `d8` в `assets/helper/helper.dex` без загрузки `.so` внутри `UID 2000`.
-- `rust/vyspot-dataplane/` — пакетный движок `libvyspot_dataplane.so` на Rust (`smoltcp`, `tokio`, `socket2`, `jni`).
-- `docs/` — подробная документация: [CONCEPT.md](docs/CONCEPT.md), [TZ.md](docs/TZ.md), [KEQDROID_INTEGRATION_AND_STACK.md](docs/KEQDROID_INTEGRATION_AND_STACK.md), [CONTRACTS.md](docs/CONTRACTS.md).
-
-## Локальная сборка и тесты
-
-Требования: Flutter `3.50+`, JDK `21`, Android SDK (`platforms;android-36`, `build-tools;35.0.0`, `ndk;28.2.13676358`, `cmake;3.22.1`), Rust `stable` с таргетами `aarch64-linux-android` и `armv7-linux-androideabi`, `cargo-ndk`.
+Установка или обновление подключённого по USB смартфона из терминала:
 
 ```bash
-# 1. Тесты и кросс-сборка Rust Dataplane
-cargo fmt --manifest-path rust/vyspot-dataplane/Cargo.toml --check
+gh release download nightly -R vyto4ka/vyspot -p '*arm64-v8a.apk' -D /tmp
+adb install -r /tmp/vyspot-nightly-arm64-v8a.apk
+```
+
+## Сборка из исходников
+
+Для сборки понадобятся Flutter 3.50+, JDK 21, Android SDK 36 (build-tools 35.0.0, NDK 28.2.13676358, CMake 3.22.1), Rust stable с таргетами aarch64-linux-android и armv7-linux-androideabi, а также cargo-ndk.
+
+Проверки и сборка сжатых APK по архитектурам:
+
+```bash
 cargo test --manifest-path rust/vyspot-dataplane/Cargo.toml
 cargo clippy --manifest-path rust/vyspot-dataplane/Cargo.toml --all-targets -- -D warnings
 bash tool/build_rust_android.sh all
-
-# 2. Тесты и сборка привилегированного helper.dex
 bash tool/build_helper_dex.sh
 
-# 3. Проверка и тесты Flutter + kequi
 flutter pub get
-dart format --output=none --set-exit-if-changed lib test packages/kequi/lib packages/kequi/test
 flutter analyze --no-fatal-infos
 flutter test
 flutter test packages/kequi
-
-# 4. Unit-тесты Android-слоя и сборка сжатых APK по архитектурам
 ./android/gradlew -p android :app:testDebugUnitTest
+
 bash tool/shrink_apk.sh arm64-v8a dist/vyspot-arm64-v8a.apk
 bash tool/shrink_apk.sh armeabi-v7a dist/vyspot-armeabi-v7a.apk
 ```
 
-Для релизной подписи скопируйте [android/key.properties.example](android/key.properties.example) в `android/key.properties`. При его отсутствии сборка `--release` автоматически использует стандартный локальный `debug`-ключ Android SDK, чтобы готовые APK сразу устанавливались на устройство.
+При отсутствии файла android/key.properties сборка автоматически подписывает APK стандартным debug-ключом Android SDK. Пример настройки боевого ключа лежит в [android/key.properties.example](android/key.properties.example).
 
-## Выпуск релиза из CLI
-
-Стабильные релизы (`vX.Y.Z`) отделены от rolling-сборок `nightly` и запускаются одной командой после подготовки коммита:
+Подготовка и выпуск стабильного релиза из CLI (после коммита подготовленных изменений в main):
 
 ```bash
-# 1. Обновить pubspec.yaml, перенести [Unreleased] в CHANGELOG.md и создать fastlane-ченджлоги
 bash tool/release/prepare_release.sh 0.0.4
-
-# 2. Проверить/дополнить описания (включая en-US) и закоммитить подготовку в main
-git add pubspec.yaml CHANGELOG.md fastlane/metadata/android/ru-RU/changelogs/ fastlane/metadata/android/en-US/changelogs/
-git commit -m "Подготовка релиза v0.0.4"
-git push origin main
-
-# 3. Проверить готовность и запустить сборку релиза (создаст и отправит аннотированный тег v0.0.4)
-bash tool/release/publish_release.sh --dry-run
+# проверьте pubspec.yaml, CHANGELOG.md и fastlane, закоммитьте и отправьте в main
 bash tool/release/publish_release.sh
 ```
 
-Флаги `publish_release.sh`: `--dry-run` (только проверки без изменений), `--push-main` (предварительно запушить локальный `main`), `--dispatch` (запуск `release.yml` через `gh workflow run`), `--prerelease` (пометить релиз как pre-release).
+## Документация
 
-## Документация и сообщество
+- [docs/CONTRACTS.md](docs/CONTRACTS.md): контракты обмена между Flutter, Android-сервисом, привилегированным модулем helper.dex и движком Rust.
+- [docs/KEQDROID_INTEGRATION_AND_STACK.md](docs/KEQDROID_INTEGRATION_AND_STACK.md): стыковка с keqdroid, ограничения Android 11–17 и технические решения стека.
+- [CHANGELOG.md](CHANGELOG.md): история изменений по версиям.
+- [CONTRIBUTING.md](CONTRIBUTING.md): структура проекта, правила разработки и проверки.
+- [SECURITY.md](SECURITY.md): модель безопасности и порядок сообщения об уязвимостях.
 
-- [История изменений (CHANGELOG.md)](CHANGELOG.md)
-- [Руководство контрибьютора (CONTRIBUTING.md)](CONTRIBUTING.md)
-- [Политика безопасности (SECURITY.md)](SECURITY.md)
+Основные компоненты: [Flutter](https://flutter.dev) · [Riverpod](https://riverpod.dev) · [smoltcp](https://github.com/smoltcp-rs/smoltcp) · [Tokio](https://tokio.rs) · [Shizuku-API](https://github.com/RikkaApps/Shizuku-API) · [libadb-android](https://github.com/MuntashirAkon/libadb-android) · [Conscrypt](https://conscrypt.org).
 
 ## Лицензия
 
-Проект распространяется на условиях [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0`). Шрифты `Comfortaa`, `Montserrat` и `Rubik` поставляются по лицензии SIL Open Font License 1.1 (`assets/fonts/*-OFL.txt`).
+vyspot распространяется как свободное программное обеспечение на условиях лицензии [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). Шрифты Comfortaa, Montserrat и Rubik в каталоге assets/fonts поставляются по лицензии SIL Open Font License 1.1.

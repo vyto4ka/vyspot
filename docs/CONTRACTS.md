@@ -1,122 +1,174 @@
-# Межслойные контракты vyspot (v0.1.0)
+# Межслойные контракты vyspot
 
-Единая спецификация интерфейсов между 4 слоями (`Flutter UI` <-> `Android App UID` <-> `Helper DEX UID 2000` <-> `Rust Dataplane`). Все модули обязаны строго соблюдать имена полей, типы и коды транзакций ниже.
+Спецификация интерфейсов между четырьмя слоями приложения: Flutter UI, Android App UID, Helper DEX (UID 2000 / UID 0) и Rust Dataplane. Все модули обязаны соблюдать приведённые имена полей, типы и коды транзакций.
 
----
+## 1. Контракт JNI между Android (DataplaneJni.kt) и Rust (rust/vyspot-dataplane/src/lib.rs)
 
-## 1. Контракт JNI: Android (`DataplaneJni.kt`) <-> Rust (`rust/vyspot-dataplane/src/lib.rs`)
+Пакет и класс на стороне Android: com.vyto4ka.vyspot.service.DataplaneJni (синглтон object DataplaneJni).
+Имя нативной библиотеки: vyspot_dataplane (libvyspot_dataplane.so).
 
-Пакет и класс: `com.vyto4ka.vyspot.service.DataplaneJni` (`object DataplaneJni`).
-Имя библиотеки: `vyspot_dataplane` (`libvyspot_dataplane.so`).
+### Сигнатуры методов JNI
 
-### Методы JNI
+```kotlin
+// Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStart
+external fun nativeStart(configJson: String): Long
 
-1. `external fun nativeStart(configJson: String): Long`
-   - C-имя: `Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStart`
-   - Принимает JSON объекта `DataplaneConfig`:
-     ```json
-     {
-       "tunFd": 42,
-       "mtu": 1400,
-       "ipv6Enabled": false,
-       "upstreamMode": "vpn",
-       "vpnNetHandle": 432902426637,
-       "dnsTarget": "172.19.0.2:53",
-       "blockDot853": true,
-       "udpNatMode": "eim",
-       "egressGateOpen": true,
-       "socks5Addr": "127.0.0.1:1080",
-       "socks5User": "",
-       "socks5Pass": "",
-       "fallbackEnabled": false,
-       "fallbackListenAddr": "0.0.0.0:10800"
-     }
-     ```
-   - Значения `upstreamMode`: `"vpn"` | `"socks5"` | `"fallback_only"`.
-   - Значения `udpNatMode`: `"eim"` (Endpoint-Independent по `(client_ip, client_port)`) | `"per_dst"` (4-кортеж `(client_ip, client_port, dst_ip, dst_port)`).
-   - Если `upstreamMode != "fallback_only"`, `tunFd >= 0` — это уже сдублированный (`Os.dup`) файловый дескриптор `testtunN`, которым Rust владеет и закрывает при `nativeStop`. Если `upstreamMode == "fallback_only"`, `tunFd` равен `-1` (запускается только `fallback_server`).
-   - Возвращает `Long` (`> 0` — непрозрачный указатель `Box::into_raw(engine) as jlong`, `0L` — ошибка запуска).
+// Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeGetLastStartError
+external fun nativeGetLastStartError(): String
 
-2. `external fun nativeUpdateUpstream(handle: Long, vpnNetHandle: Long, dnsTarget: String, gateOpen: Boolean): Boolean`
-   - C-имя: `Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeUpdateUpstream`
-   - Атомарно обновляет `egress_gate` (`AtomicBool`), `vpn_net_handle` (`AtomicU64`) и `dns_target` (`RwLock<SocketAddr>`), а при смене `vpnNetHandle` сигнализирует активным сессиям переоткрыть сокеты.
+// Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeUpdateUpstream
+external fun nativeUpdateUpstream(
+    handle: Long,
+    vpnNetHandle: Long,
+    dnsTarget: String,
+    gateOpen: Boolean,
+): Boolean
 
-3. `external fun nativeGetStatsJson(handle: Long): String`
-   - C-имя: `Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeGetStatsJson`
-   - Возвращает JSON:
-     ```json
-     {
-       "rxBytes": 0,
-       "txBytes": 0,
-       "activeTcp": 0,
-       "activeUdp": 0,
-       "droppedGatePackets": 0,
-       "fallbackRunning": false,
-       "lastError": ""
-     }
-     ```
+// Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeGetStatsJson
+external fun nativeGetStatsJson(handle: Long): String
 
-4. `external fun nativeStop(handle: Long)`
-   - C-имя: `Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStop`
-   - Останавливает задачи `tokio`, закрывает `tunFd` (если `>= 0`) и `fallback_server`, освобождает память `Box::from_raw`. Безопасен к `handle == 0L`.
+// Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStop
+external fun nativeStop(handle: Long)
+```
 
----
+### Поведение методов и JSON-схемы
 
-## 2. Контракт Binder IPC: Android (`App UID`) <-> Helper DEX (`UID 2000` / `UID 0`)
+1. nativeStart принимает JSON объекта DataplaneConfig:
 
-- Точка входа `app_process`: `com.vyto4ka.vyspot.helper.VyspotShellMain`
-- Аргументы CLI при спавне:
-  `CLASSPATH=<path_to_helper.dex> setsid app_process /system/bin --nice-name=vyspot_helper com.vyto4ka.vyspot.helper.VyspotShellMain --uid <appUid> --token <hexToken> --pkg com.vyto4ka.vyspot`
-- Регистрация `IBinder` в приложении:
-  Хелпер передаёт свой `Binder` в закрытый `ContentProvider` приложения (`authority = "com.vyto4ka.vyspot.helper.binder"`, `android:exported="false"`, но `UID 2000` и `UID 0` имеют системный доступ или хелпер вызывает `IActivityManager.getContentProviderExternal("com.vyto4ka.vyspot.helper.binder", 0, tokenBinder, tag)` -> `call(AttributionSource / pkg, authority, "register_binder", sessionToken, Bundle().apply { putBinder("binder", helperBinder) })` с фоллбэком на `cmd activity` / broadcast с `Bundle.putBinder` при необходимости).
-- Дескриптор интерфейса Binder: `"com.vyto4ka.vyspot.helper.IVyspotHelper"`.
-- **Заголовок каждой транзакции (`data: Parcel`):**
-  1. `data.writeInterfaceToken("com.vyto4ka.vyspot.helper.IVyspotHelper")`
-  2. `data.writeString(sessionToken)`
-  Хелпер в `onTransact` проверяет: `Binder.getCallingUid() == expectedAppUid` (или `0`/`2000`) И `ConstantTimeEquals(token, expectedToken)`. При несовпадении выбрасывает `SecurityException`.
-- **Формат ответа (`reply: Parcel`):**
-  1. `reply.writeNoException()`
-  2. Далее полезная нагрузка по коду транзакции:
+```json
+{
+  "tunFd": 42,
+  "mtu": 1400,
+  "ipv6Enabled": false,
+  "upstreamMode": "vpn",
+  "vpnNetHandle": 432902426637,
+  "dnsTarget": "172.19.0.2:53",
+  "blockDot853": true,
+  "udpNatMode": "eim",
+  "egressGateOpen": true,
+  "socks5Addr": "127.0.0.1:1080",
+  "socks5User": "",
+  "socks5Pass": "",
+  "fallbackEnabled": false,
+  "fallbackListenAddr": "0.0.0.0:10800"
+}
+```
 
-| Код | Константа | Доп. поля `data` | Поля `reply` после `writeNoException()` |
+Допустимые значения upstreamMode: vpn, socks5 или fallback_only.
+Допустимые значения udpNatMode: eim (Endpoint-Independent по паре client_ip и client_port) или per_dst (по четвёрке client_ip, client_port, dst_ip, dst_port).
+
+Когда upstreamMode отличается от fallback_only, поле tunFd содержит неотрицательный файловый дескриптор testtunN, предварительно сдублированный через Os.dup. После успешного старта Rust владеет этим дескриптором и закрывает его при nativeStop. В режиме fallback_only передаётся tunFd равный -1, и запускается только fallback_server.
+
+Вместо сырого указателя на память nativeStart возвращает положительный целочисленный дескриптор Long (> 0), зарегистрированный в потокобезопасном реестре EngineRegistry (таблица HashMap<i64, Arc<DataplaneEngine>> с монотонно растущим счётчиком дескрипторов). При ошибке запуска метод возвращает 0L.
+
+2. nativeGetLastStartError возвращает текстовое описание последней ошибки запуска, включая паники Rust, перехваченные через catch_unwind. На стороне Kotlin метод DataplaneJni.startWithDetail автоматически запрашивает эту строку, если nativeStart вернул 0L.
+
+3. nativeUpdateUpstream атомарно обновляет egress_gate (AtomicBool), vpn_net_handle (AtomicU64) и dns_target (RwLock<SocketAddr>). Если изменился vpnNetHandle, движок сигнализирует активным сессиям переоткрыть исходящие сокеты. При неизвестном или уже освобождённом дескрипторе метод безопасно возвращает false.
+
+4. nativeGetStatsJson возвращает текущую телеметрию движка в формате JSON:
+
+```json
+{
+  "rxBytes": 0,
+  "txBytes": 0,
+  "activeTcp": 0,
+  "activeUdp": 0,
+  "droppedGatePackets": 0,
+  "fallbackRunning": false,
+  "lastError": ""
+}
+```
+
+Если передан недействительный дескриптор, возвращается нулевая статистика с пустым полем lastError.
+
+5. nativeStop удаляет дескриптор из реестра EngineRegistry, останавливает задачи tokio, закрывает tunFd (если он неотрицательный) и fallback_server, после чего освобождает экземпляр Arc<DataplaneEngine>. Повторный вызов и передача значения handle <= 0L безопасны.
+
+## 2. Контракт Binder IPC между Android (App UID) и Helper DEX (UID 2000 / UID 0)
+
+Привилегированный хелпер написан на чистой Java 17 без загрузки нативных .so-библиотек внутри UID 2000. Скрипт tool/build_helper_dex.sh компилирует исходники через javac --release 17, прогоняет юнит-тесты на JVM хоста, а затем сжимает и упаковывает байткод в assets/helper/helper.dex при помощи R8 (конфигурация android/helper/proguard.pro сохраняет точку входа VyspotShellMain.main и метод Binder.onTransact) с минимальным уровнем API 26. Если d8.jar или proguard.pro отсутствуют, скрипт откатывается на прямой вызов d8 с тем же min-api 26.
+
+Точка входа для app_process: com.vyto4ka.vyspot.helper.VyspotShellMain.
+
+Команда запуска хелпера:
+
+```bash
+CLASSPATH=<path_to_helper.dex> setsid app_process /system/bin \
+  --nice-name=vyspot_helper \
+  com.vyto4ka.vyspot.helper.VyspotShellMain \
+  --uid <appUid> --token <hexToken> --pkg com.vyto4ka.vyspot
+```
+
+### Регистрация IBinder и проверка доступа
+
+После старта хелпер передаёт свой Binder в закрытый ContentProvider приложения с authority com.vyto4ka.vyspot.helper.binder (android:exported="false"). Из контекста UID 2000 или UID 0 хелпер получает провайдер через IActivityManager.getContentProviderExternal и вызывает метод call с операцией register_binder, сессионным токеном и объектом Bundle, содержащим ключ binder. В качестве резервного канала поддерживается отправка broadcast com.vyto4ka.vyspot.action.REGISTER_HELPER_BINDER с тем же Bundle.
+
+Дескриптор интерфейса Binder: com.vyto4ka.vyspot.helper.IVyspotHelper.
+
+Каждая входящая транзакция в Parcel data начинается с двух полей:
+
+```java
+data.writeInterfaceToken("com.vyto4ka.vyspot.helper.IVyspotHelper");
+data.writeString(sessionToken);
+```
+
+В методе onTransact хелпер проверяет два условия: Binder.getCallingUid() совпадает с expectedAppUid (либо равен 0 или 2000), и переданный токен проходит сравнение за постоянное время (constantTimeEquals) с ожидаемым 256-битным сессионным токеном. При любом несовпадении выбрасывается SecurityException.
+
+Каждый ответ в Parcel reply начинается с вызова reply.writeNoException(), за которым идут поля конкретной транзакции.
+
+### Таблица кодов транзакций
+
+| Код | Константа | Доп. поля в data | Поля в reply после writeNoException() |
 | :--- | :--- | :--- | :--- |
-| `1` | `CODE_PING` | нет | `reply.writeInt(Process.myUid())`, `reply.writeInt(1)` (protocolVersion) |
-| `2` | `CODE_PROBE` | нет | `reply.writeString(probeJson)` (`{"supported":true,"hasTestNetwork":true,"hasPreferTestNetworks":true,"sdkInt":35,"uid":2000,"detail":"ok"}`) |
-| `3` | `CODE_SETUP_TEST_TUN` | `writeInt(mtu)`, `writeInt(if (ipv6) 1 else 0)` | `reply.writeInt(1)` (1=ok, 0=err), если 1: `reply.writeString(ifaceName)`, `pfd.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE)`; если 0: `reply.writeString(errorMsg)` |
-| `4` | `CODE_TEARDOWN_TEST_TUN` | нет | `reply.writeInt(1)`, `reply.writeString("ok")` |
-| `5` | `CODE_SET_PREFER_TEST` | `writeInt(if (prefer) 1 else 0)` | `reply.writeInt(1 or 0)`, `reply.writeString(msg)` |
-| `6` | `CODE_START_TETHERING` | `writeInt(type)` (`0`=WIFI, `1`=USB, `5`=ETHERNET) | `reply.writeInt(1 or 0)`, `reply.writeString(msg)` |
-| `7` | `CODE_STOP_TETHERING` | `writeInt(type)` (`-1` = stop all active) | `reply.writeInt(1 or 0)`, `reply.writeString(msg)` |
-| `8` | `CODE_READ_NEIGHBORS` | нет | `reply.writeString(clientsJsonArray)` (`[{"ip":"192.168.43.52","mac":"aa:bb:cc:dd:ee:ff","iface":"wlan1","state":"REACHABLE"}]`) |
-| `9` | `CODE_GET_VPN_OWNER` | нет | `reply.writeString(ownerPackageOrEmpty)` (например `"com.keqdroid.keqdroid"` или `""`) |
-| `10` | `CODE_GRANT_PERMISSIONS` | нет | `reply.writeInt(1 or 0)`, `reply.writeString(msg)` (выполняет `pm grant com.vyto4ka.vyspot android.permission.WRITE_SECURE_SETTINGS`) |
+| 1 | CODE_PING | нет | int Process.myUid(), int 1 (protocolVersion) |
+| 2 | CODE_PROBE | нет | String probeJson (supported, hasTestNetwork, hasPreferTestNetworks, sdkInt, uid, detail) |
+| 3 | CODE_SETUP_TEST_TUN | int mtu, int ipv6 (1 или 0) | int ok (1 или 0). При 1: String ifaceName и ParcelFileDescriptor с флагом PARCELABLE_WRITE_RETURN_VALUE. При 0: String errorMsg |
+| 4 | CODE_TEARDOWN_TEST_TUN | нет | int ok (1 или 0), String msg ("ok" или текст ошибки) |
+| 5 | CODE_SET_PREFER_TEST | int prefer (1 или 0) | int ok (1 или 0), String msg |
+| 6 | CODE_START_TETHERING | int type (0 для Wi-Fi, 1 для USB, 5 для Ethernet) | int ok (1 или 0), String msg |
+| 7 | CODE_STOP_TETHERING | int type (-1 останавливает все активные каналы) | int ok (1 или 0), String msg |
+| 8 | CODE_READ_NEIGHBORS | нет | String clientsJsonArray (массив объектов с полями ip, mac, iface, state) |
+| 9 | CODE_GET_VPN_OWNER | нет | String ownerPackage (например com.keqdroid.keqdroid или пустая строка) |
+| 10 | CODE_GRANT_PERMISSIONS | нет | int ok (1 или 0), String msg (выполняет pm grant для WRITE_SECURE_SETTINGS) |
 
----
+Примеры JSON-полезной нагрузки для CODE_PROBE и CODE_READ_NEIGHBORS:
 
-## 3. Контракт Flutter Platform Channels: `lib/platform/` <-> `MainActivity.kt`
+```json
+{"supported":true,"hasTestNetwork":true,"hasPreferTestNetworks":true,"sdkInt":35,"uid":2000,"detail":"ok"}
+```
 
-- `MethodChannel`: `"com.vyto4ka.vyspot/methods"`
-- `EventChannel`: `"com.vyto4ka.vyspot/events"` (стримит `String` — JSON-строку объекта `AppSnapshot`)
+```json
+[{"ip":"192.168.43.52","mac":"aa:bb:cc:dd:ee:ff","iface":"wlan1","state":"REACHABLE"}]
+```
 
-### Методы `MethodChannel`
+## 3. Контракт Flutter Platform Channels между lib/platform/ и MainActivity.kt
 
-- `getInitialSnapshot()` -> `String` (JSON `AppSnapshot`)
-- `startSession(Map<String, dynamic> settings)` -> `Map<String, dynamic>` (`{"ok": true}` или `{"ok": false, "errorCode": "...", "message": "..."}`)
-- `stopSession()` -> `bool`
-- `saveSettings(Map<String, dynamic> settings)` -> `bool`
-- `runProbe()` -> `String` (JSON `AppSnapshot`)
-- `requestShizukuPermission()` -> `bool`
-- `startWirelessAdbPairing()` -> `bool` (запускает NSD поиск и показывает уведомление с `RemoteInput` для 6-значного PIN)
-- `openWirelessDebuggingSettings()` -> `bool`
-- `openKeqdroid()` -> `bool`
-- `requestIgnoreBatteryOptimizations()` -> `bool`
-- `openOemAutostart()` -> `bool`
-- `clearLogs()` -> `bool`
-- `setUiVisible(bool visible)` -> `void` (включает/выключает 1 Гц пуш телеметрии при сворачивании приложения)
-- `getSystemThemeSeed()` -> `int?` (ARGB32 seed цвет Material You с 3-уровневым фоллбэком)
-- `syncWindowSurface(int argb)` -> `void` (кэширует цвет фона окна для HyperOS)
+Канал вызовов (MethodChannel): com.vyto4ka.vyspot/methods.
+Канал событий (EventChannel): com.vyto4ka.vyspot/events. Передаёт JSON-строку объекта AppSnapshot при изменениях состояния и раз в секунду при активной сессии, пока окно приложения открыто.
 
-### JSON-схема `AppSnapshot` и `VyspotSettings`
+### Методы MethodChannel
+
+| Метод | Аргументы и возврат | Назначение |
+| :--- | :--- | :--- |
+| getInitialSnapshot | без аргументов -> String | Возвращает актуальный JSON AppSnapshot при старте UI |
+| startSession | Map настроек -> Map | Запускает сессию раздачи. Возвращает ok: true или ok: false с полями errorCode и message |
+| stopSession | без аргументов -> bool | Останавливает активную сессию и фоновый сервис |
+| saveSettings | Map настроек -> bool | Сохраняет VyspotSettings в SharedPreferences и рассылает снимок |
+| runProbe | без аргументов -> String | Выполняет полную проверку окружения и возвращает JSON AppSnapshot |
+| requestShizukuPermission | без аргументов -> bool | Запрашивает разрешение Shizuku и при наличии прав запускает хелпер |
+| requestRootPermission | без аргументов -> Map | Проверяет доступ к su и пробует запустить хелпер от UID 0. Возвращает поля ok (bool) и detail (String) |
+| requestNotificationPermission | без аргументов -> Map | Запрашивает POST_NOTIFICATIONS на Android 13+. Возвращает поля granted (bool) и permanentlyDenied (bool) |
+| openNotificationSettings | без аргументов -> bool | Открывает системный экран настроек уведомлений приложения |
+| startWirelessAdbPairing | без аргументов -> bool | Запускает NSD-поиск сервиса сопряжения и показывает уведомление с RemoteInput для 6-значного кода |
+| openWirelessDebuggingSettings | без аргументов -> bool | Открывает системный экран «Отладка по Wi-Fi» |
+| openKeqdroid | без аргументов -> bool | Запускает установленный keqdroid (с поддержкой Leanback Launcher) |
+| requestIgnoreBatteryOptimizations | без аргументов -> bool | Открывает системный запрос на исключение из оптимизации батареи |
+| openOemAutostart | без аргументов -> bool | Открывает экран автозапуска и энергосбережения прошивки OEM |
+| clearLogs | без аргументов -> bool | Очищает кольцевой буфер логов |
+| setUiVisible | bool visible -> void | Включает или приостанавливает рассылку телеметрии с частотой 1 Гц при сворачивании окна |
+| getSystemThemeSeed | без аргументов -> int? | Возвращает ARGB32 seed-цвет Material You по трёхуровневому каскаду |
+| syncWindowSurface | int argb -> void | Сохраняет цвет фона окна в SharedPreferences и обновляет подложку (исправление полосы под баром в HyperOS) |
+
+### JSON-схема AppSnapshot и VyspotSettings
 
 ```json
 {
@@ -160,6 +212,8 @@
     "pairingInProgress": false,
     "writeSecureGranted": false,
     "rootAvailable": false,
+    "rootGranted": false,
+    "rootDetail": "",
     "probeSupported": false,
     "probeDetail": ""
   },
@@ -205,9 +259,11 @@
     "localeCode": "system"
   },
   "logs": [
-    "[12:00:00] vyspot initialized"
+    "[12:00:00.000] vyspot initialized"
   ]
 }
 ```
-Значения `session.phase`: `"idle"` | `"starting"` | `"running"` | `"reconnecting"` | `"stopping"` | `"error"`.
-Значения `privilege.activeSource`: `"none"` | `"helper"` | `"shizuku"` | `"adb"` | `"root"`.
+
+Допустимые значения session.phase: idle, starting, running, reconnecting, stopping, error.
+Допустимые значения privilege.activeSource: none, helper, shizuku, adb, root.
+Поля privilege.rootGranted и privilege.rootDetail отражают, получил ли процесс права суперпользователя (включая активный хелпер с UID 0 или сохранённое подтверждение) и причину сбоя при отказе или ошибке запуска su.

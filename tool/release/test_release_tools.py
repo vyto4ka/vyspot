@@ -84,7 +84,7 @@ class MakeNotesTests(unittest.TestCase):
     def test_rewrite_relative_links_and_preserve_code_and_external(self) -> None:
         md = "\n".join(
             [
-                "См. [документацию](docs/TZ.md#network) и [README](./README.md).",
+                "См. [документацию](docs/CONTRACTS.md#jni) и [README](./README.md).",
                 "Картинка: ![иконка](docs/images/icon.png).",
                 "Внешняя: [GitHub](https://github.com/vyto4ka/vyspot), [якорь](#top), [mail](mailto:test@example.com).",
                 "В коде не трогать: `[fake](docs/LOCAL.md)`.",
@@ -97,7 +97,7 @@ class MakeNotesTests(unittest.TestCase):
             md, repo="vyto4ka/vyspot", ref="v0.0.3"
         )
         self.assertIn(
-            "[документацию](https://github.com/vyto4ka/vyspot/blob/v0.0.3/docs/TZ.md#network)",
+            "[документацию](https://github.com/vyto4ka/vyspot/blob/v0.0.3/docs/CONTRACTS.md#jni)",
             rewritten,
         )
         self.assertIn(

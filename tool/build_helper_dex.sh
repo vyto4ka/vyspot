@@ -146,4 +146,4 @@ if [[ "$DEX_MAGIC" != "6465780a" ]]; then
 fi
 
 DEX_SIZE="$(wc -c < "$OUT_DEX" | tr -d ' ')"
-echo "[vyspot-helper] Built ${OUT_DEX} (${DEX_SIZE} bytes, magic=dex\\n)"
+printf '[vyspot-helper] Built %s (%s bytes, magic=dex\\n)\n' "${OUT_DEX}" "${DEX_SIZE}"

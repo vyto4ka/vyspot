@@ -2,6 +2,7 @@ package com.vyto4ka.vyspot
 
 import com.vyto4ka.vyspot.doctor.OemAutostart
 import com.vyto4ka.vyspot.privilege.AdbKeyStore
+import com.vyto4ka.vyspot.privilege.BuiltinAdbStarter
 import com.vyto4ka.vyspot.privilege.ForcedWirelessAdb
 import com.vyto4ka.vyspot.privilege.HelperBinderProvider
 import com.vyto4ka.vyspot.privilege.HelperClient
@@ -16,14 +17,21 @@ import com.vyto4ka.vyspot.service.UpstreamMonitor
 import com.vyto4ka.vyspot.service.UpstreamSnapshot
 import com.vyto4ka.vyspot.service.VyspotSettingsData
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Modifier
+import java.net.InetAddress
 import java.net.ServerSocket
+import java.nio.file.Files
 import java.security.interfaces.RSAPublicKey
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
 class VyspotAndroidUnitTest {
@@ -512,5 +520,132 @@ class VyspotAndroidUnitTest {
         assertEquals(0xFF6750A4.toInt(), MainActivity.parseThemeHex("#6750a4"))
         assertEquals(0x806750A4.toInt(), MainActivity.parseThemeHex("806750A4"))
         assertNull(MainActivity.parseThemeHex("invalid"))
+    }
+
+    @Test
+    fun conscryptSpake2ReflectionAdbBase64StagingAndNsdHostValidationWork() {
+        val loader = javaClass.classLoader
+
+        // 1. Bundled Conscrypt classes required reflectively by libadb-android SslUtils & PairingConnectionCtx
+        val providerClass = Class.forName("org.conscrypt.OpenSSLProvider", false, loader)
+        assertNotNull(providerClass.getDeclaredConstructor())
+
+        val conscryptClass = Class.forName("org.conscrypt.Conscrypt", false, loader)
+        val exportMethod = conscryptClass.getMethod(
+            "exportKeyingMaterial",
+            SSLSocket::class.java,
+            String::class.java,
+            ByteArray::class.java,
+            Int::class.javaPrimitiveType,
+        )
+        assertTrue(Modifier.isPublic(exportMethod.modifiers) && Modifier.isStatic(exportMethod.modifiers))
+        assertEquals(ByteArray::class.java, exportMethod.returnType)
+
+        // 2. PTY-safe, half-close-free ADB Base64 DEX staging (even with CRLF & control bytes & open stdin!)
+        val rawDex = ByteArray(18_437) { idx ->
+            when (idx % 11) {
+                0 -> 0x00.toByte()
+                1 -> 0x03.toByte() // ^C (SIGINT on raw PTY)
+                2 -> 0x04.toByte() // ^D (EOF on raw PTY)
+                3 -> 0x0A.toByte() // LF
+                4 -> 0x0D.toByte() // CR
+                5 -> 0x1A.toByte() // ^Z (SIGTSTP on raw PTY)
+                else -> ((idx * 37) and 0xFF).toByte()
+            }
+        }
+        val tempDir = Files.createTempDirectory("vyspot-adb-b64-test")
+        try {
+            val stagedDex = tempDir.resolve("vyspot_helper.dex").toFile()
+            val token = HelperClient.generateSessionTokenHex()
+            val adbCmd = HelperClient.buildAdbBase64StageAndSpawnShellCommand(
+                appUid = 10245,
+                sessionToken = token,
+                packageName = "com.vyto4ka.vyspot",
+                remoteDexPath = stagedDex.absolutePath,
+            )
+            // Verify the literal ACK string is NOT present in the command text itself (anti-PTY-echo false positive)
+            assertFalse(adbCmd.contains(HelperClient.ADB_SPAWN_ACK_MARKER))
+
+            val encodedAscii = String(HelperClient.encodeAdbBase64Payload(rawDex), Charsets.US_ASCII)
+            // Simulate PTY CRLF line translation
+            val crlfBytes = encodedAscii.replace("\n", "\r\n").toByteArray(Charsets.US_ASCII)
+
+            val proc = ProcessBuilder("sh", "-c", adbCmd).start()
+            val ackLatch = CountDownLatch(1)
+            val reader = thread(isDaemon = true) {
+                val buf = ByteArray(256)
+                val outText = StringBuilder()
+                val ins = proc.inputStream
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    if (n > 0) {
+                        outText.append(String(buf, 0, n, Charsets.UTF_8))
+                        if (outText.indexOf(HelperClient.ADB_SPAWN_ACK_MARKER) >= 0) {
+                            ackLatch.countDown()
+                            break
+                        }
+                    }
+                }
+            }
+
+            // Write payload WITHOUT closing proc.outputStream (simulating AdbOutputStream.close() only calling flush()).
+            // Because sh exits in <1 ms once the final chunk containing __VYSPOT_DEX_EOF__ arrives,
+            // flush() on the final chunk may race with ProcessImpl closing child stdin on exit.
+            var off = 0
+            while (off < crlfBytes.size) {
+                val chunk = minOf(2048, crlfBytes.size - off)
+                proc.outputStream.write(crlfBytes, off, chunk)
+                off += chunk
+                try {
+                    proc.outputStream.flush()
+                } catch (ioe: java.io.IOException) {
+                    if (off < crlfBytes.size) throw ioe
+                }
+            }
+
+            // Command MUST complete staging & emit __VYSPOT_SPAWNED__ without waiting for stdin close!
+            assertTrue(
+                "ADB Base64 stage command must finish without stdin half-close",
+                ackLatch.await(4, TimeUnit.SECONDS),
+            )
+            runCatching { proc.outputStream.close() }
+            reader.join(1_000)
+            proc.waitFor(2, TimeUnit.SECONDS)
+
+            assertTrue(stagedDex.isFile)
+            assertArrayEquals(rawDex, stagedDex.readBytes())
+            assertFalse("Staged DEX must be read-only (0444)", stagedDex.canWrite())
+
+            // Also verify pipe-based buildStageAndSpawnShellCommand (Shizuku / Root) executes cleanly in POSIX sh
+            val pipeStagedDex = tempDir.resolve("vyspot_helper_pipe.dex").toFile()
+            val pipeCmd = HelperClient.buildStageAndSpawnShellCommand(
+                appUid = 10245,
+                sessionToken = token,
+                packageName = "com.vyto4ka.vyspot",
+                remoteDexPath = pipeStagedDex.absolutePath,
+            )
+            assertFalse("Must never contain POSIX arithmetic expansion \$((", pipeCmd.contains("\$(("))
+            val pipeProc = ProcessBuilder("sh", "-c", pipeCmd).start()
+            pipeProc.outputStream.use { out ->
+                out.write(rawDex)
+                out.flush()
+            }
+            assertTrue(pipeProc.waitFor(4, TimeUnit.SECONDS))
+            assertEquals(0, pipeProc.exitValue())
+            assertTrue(pipeStagedDex.isFile)
+            assertArrayEquals(rawDex, pipeStagedDex.readBytes())
+            assertFalse(pipeStagedDex.canWrite())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+
+        // 3. NSD local interface validation & host normalization
+        assertTrue(BuiltinAdbStarter.isLocalInterfaceAddress(InetAddress.getByName("127.0.0.1")))
+        assertFalse(BuiltinAdbStarter.isLocalInterfaceAddress(InetAddress.getByName("8.8.8.8")))
+        assertEquals("127.0.0.1", BuiltinAdbStarter.normalizeHostAddress(null))
+        assertEquals("127.0.0.1", BuiltinAdbStarter.normalizeHostAddress(InetAddress.getByName("127.0.0.1")))
+        assertEquals("127.0.0.1", BuiltinAdbStarter.normalizeHostAddress(InetAddress.getByName("fe80::1")))
+        assertEquals("172.19.0.1", BuiltinAdbStarter.normalizeHostAddress(InetAddress.getByName("172.19.0.1")))
     }
 }

@@ -6,6 +6,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
@@ -15,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -28,6 +31,7 @@ object AdbPairingNotification {
     const val NOTIFICATION_ID = 7202
     const val ACTION_SUBMIT_PIN = "com.vyto4ka.vyspot.action.ADB_SUBMIT_PIN"
     const val KEY_REMOTE_INPUT_PIN = "vyspot_adb_pin"
+    private const val DISCOVERY_WINDOW_MS = 120_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -65,24 +69,73 @@ object AdbPairingNotification {
             text = appCtx.getString(R.string.notif_adb_searching_text),
         )
 
+        startContinuousPairingDiscovery(appCtx)
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startContinuousPairingDiscovery(appCtx: Context) {
         discoveryJob?.cancel()
         discoveryJob = scope.launch {
-            val endpoint = BuiltinAdbStarter.discoverNsdService(
-                context = appCtx,
-                serviceType = BuiltinAdbStarter.SERVICE_ADB_TLS_PAIRING,
-                timeoutMs = 90_000L,
-            )
-            if (endpoint != null) {
-                lastDiscoveredPairingEndpoint = endpoint
-                VyspotStateStore.log("Found Wireless ADB pairing port ${endpoint.host}:${endpoint.port}")
-                postPinPromptNotification(
-                    context = appCtx,
-                    title = appCtx.getString(R.string.notif_adb_found_title),
-                    text = appCtx.getString(R.string.notif_adb_found_text, endpoint.port),
+            val nsdManager = appCtx.getSystemService(NsdManager::class.java) ?: return@launch
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String?) = Unit
+                override fun onServiceLost(service: NsdServiceInfo?) = Unit
+                override fun onDiscoveryStopped(serviceType: String?) = Unit
+                override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                    runCatching { nsdManager.stopServiceDiscovery(this) }
+                }
+                override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+
+                override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
+                    if (serviceInfo == null) return
+                    runCatching {
+                        nsdManager.resolveService(
+                            serviceInfo,
+                            object : NsdManager.ResolveListener {
+                                override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) = Unit
+                                override fun onServiceResolved(resolved: NsdServiceInfo?) {
+                                    val port = resolved?.port ?: return
+                                    if (port <= 0) return
+                                    val hostAddr = resolved.host
+                                    if (!BuiltinAdbStarter.isLocalInterfaceAddress(hostAddr)) return
+                                    val endpoint = BuiltinAdbStarter.AdbEndpoint(
+                                        host = BuiltinAdbStarter.normalizeHostAddress(hostAddr),
+                                        port = port,
+                                    )
+                                    val prev = lastDiscoveredPairingEndpoint
+                                    lastDiscoveredPairingEndpoint = endpoint
+                                    if (prev?.port != endpoint.port) {
+                                        VyspotStateStore.log("Found Wireless ADB pairing port ${endpoint.host}:${endpoint.port}")
+                                        postPinPromptNotification(
+                                            context = appCtx,
+                                            title = appCtx.getString(R.string.notif_adb_found_title),
+                                            text = appCtx.getString(R.string.notif_adb_found_text, endpoint.port),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            val started = runCatching {
+                nsdManager.discoverServices(
+                    BuiltinAdbStarter.SERVICE_ADB_TLS_PAIRING,
+                    NsdManager.PROTOCOL_DNS_SD,
+                    listener,
                 )
+                true
+            }.getOrDefault(false)
+            if (!started) return@launch
+
+            try {
+                delay(DISCOVERY_WINDOW_MS)
+            } finally {
+                runCatching { nsdManager.stopServiceDiscovery(listener) }
             }
         }
-        return true
     }
 
     internal fun handleSubmittedPin(context: Context, pinCode: String, pendingResult: BroadcastReceiver.PendingResult) {
@@ -103,10 +156,10 @@ object AdbPairingNotification {
                     pinCode = pinCode,
                     knownPairingEndpoint = lastDiscoveredPairingEndpoint,
                 )
-                VyspotStateStore.updatePrivilege { it.copy(pairingInProgress = false) }
                 PrivilegeCoordinator.refreshState(appCtx)
 
                 if (res.isSuccess) {
+                    VyspotStateStore.updatePrivilege { it.copy(pairingInProgress = false) }
                     postStatusNotification(
                         context = appCtx,
                         text = appCtx.getString(R.string.notif_adb_paired_ok),
@@ -115,11 +168,14 @@ object AdbPairingNotification {
                 } else {
                     val reason = res.exceptionOrNull()?.message ?: "unknown error"
                     VyspotStateStore.log("Wireless ADB pairing failed: $reason")
+                    lastDiscoveredPairingEndpoint = null
                     postPinPromptNotification(
                         context = appCtx,
                         title = appCtx.getString(R.string.notif_adb_found_title),
                         text = appCtx.getString(R.string.notif_adb_paired_fail, reason),
                     )
+                    // Resume NSD discovery so reopening the pairing dialog immediately tracks the new port.
+                    startContinuousPairingDiscovery(appCtx)
                 }
             } finally {
                 runCatching { pendingResult.finish() }

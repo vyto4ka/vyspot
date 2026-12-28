@@ -222,32 +222,95 @@ object HelperClient {
         return bytes
     }
 
+    const val ADB_DEX_EOF_SENTINEL = "__VYSPOT_DEX_EOF__"
+    const val ADB_SPAWN_ACK_MARKER = "__VYSPOT_SPAWNED__"
+
     /**
      * Builds the shell command that atomically stages `/data/local/tmp/vyspot_helper.dex` from stdin
      * with mode `0444` (required by Android 14+ `DexPathList`) and spawns `VyspotShellMain` detached via `setsid`.
+     * Used when the caller owns an OS pipe with half-close (`su -c`, `Shizuku.newProcess`).
      */
     fun buildStageAndSpawnShellCommand(
         appUid: Int = Process.myUid(),
         sessionToken: String,
         packageName: String = "com.vyto4ka.vyspot",
+        remoteDexPath: String = REMOTE_DEX_PATH,
     ): String {
+        validateSpawnArguments(appUid, sessionToken, packageName)
+        require(!remoteDexPath.contains('\'') && remoteDexPath.startsWith("/")) {
+            "Invalid remoteDexPath"
+        }
+        val tmpDex = "${remoteDexPath}.tmp.$$"
+        val appProcessCmd = "\$( command -v app_process64 || command -v app_process || echo /system/bin/app_process )"
+        return buildString {
+            append("rm -f '$tmpDex' '$remoteDexPath' && ")
+            append("cat > '$tmpDex' && ")
+            append("chmod 0444 '$tmpDex' && ")
+            append("mv -f '$tmpDex' '$remoteDexPath' && ")
+            append("(CLASSPATH='$remoteDexPath' ")
+            append("setsid $appProcessCmd /system/bin --nice-name=vyspot_helper ")
+            append("com.vyto4ka.vyspot.helper.VyspotShellMain ")
+            append("--uid $appUid --token $sessionToken --pkg $packageName ")
+            append("</dev/null >/dev/null 2>&1 &)")
+        }
+    }
+
+    /**
+     * Encodes `helper.dex` into 76-character ASCII Base64 lines terminated by [ADB_DEX_EOF_SENTINEL]
+     * so `AdbStream` (which lacks half-close and uses a PTY on `shell:`) transfers binary DEX bytes
+     * without control-byte corruption or blocking on stdin EOF.
+     */
+    fun encodeAdbBase64Payload(dexBytes: ByteArray): ByteArray {
+        val b64 = java.util.Base64.getMimeEncoder(76, "\n".toByteArray(Charsets.US_ASCII))
+            .encodeToString(dexBytes)
+        return buildString(b64.length + ADB_DEX_EOF_SENTINEL.length + 3) {
+            append(b64)
+            append('\n')
+            append(ADB_DEX_EOF_SENTINEL)
+            append('\n')
+        }.toByteArray(Charsets.US_ASCII)
+    }
+
+    /**
+     * Builds the PTY-safe and half-close-free ADB `shell:` command that reads Base64 lines until
+     * [ADB_DEX_EOF_SENTINEL], stages `/data/local/tmp/vyspot_helper.dex` (`0444`), detaches
+     * `VyspotShellMain` via `setsid`, and emits [ADB_SPAWN_ACK_MARKER] once forked.
+     */
+    fun buildAdbBase64StageAndSpawnShellCommand(
+        appUid: Int = Process.myUid(),
+        sessionToken: String,
+        packageName: String = "com.vyto4ka.vyspot",
+        remoteDexPath: String = REMOTE_DEX_PATH,
+    ): String {
+        validateSpawnArguments(appUid, sessionToken, packageName)
+        require(!remoteDexPath.contains('\'') && remoteDexPath.startsWith("/")) {
+            "Invalid remoteDexPath"
+        }
+        val tmpDex = "${remoteDexPath}.tmp.$$"
+        val appProcessCmd = "\$( command -v app_process64 || command -v app_process || echo /system/bin/app_process )"
+        return buildString {
+            append("(stty -echo 2>/dev/null || true); ")
+            append("rm -f '$tmpDex' '$remoteDexPath' && ")
+            append("(while IFS= read -r line; do ")
+            append("case \"\$line\" in ${ADB_DEX_EOF_SENTINEL}*) break ;; esac; ")
+            append("printf '%s\\n' \"\$line\"; ")
+            append("done) | tr -d '\\r' | base64 -d > '$tmpDex' && ")
+            append("chmod 0444 '$tmpDex' && ")
+            append("mv -f '$tmpDex' '$remoteDexPath' && ")
+            append("(CLASSPATH='$remoteDexPath' ")
+            append("setsid $appProcessCmd /system/bin --nice-name=vyspot_helper ")
+            append("com.vyto4ka.vyspot.helper.VyspotShellMain ")
+            append("--uid $appUid --token $sessionToken --pkg $packageName ")
+            append("</dev/null >/dev/null 2>&1 &) && ")
+            append("printf '__VYSPOT_%s__\\n' 'SPAWNED'")
+        }
+    }
+
+    private fun validateSpawnArguments(appUid: Int, sessionToken: String, packageName: String) {
         require(appUid > 0) { "Invalid appUid: $appUid" }
         require(sessionToken.matches(Regex("^[0-9a-fA-F]{32,128}$"))) { "Invalid sessionToken" }
         require(packageName.matches(Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$"))) {
             "Invalid packageName"
-        }
-        val tmpDex = "${REMOTE_DEX_PATH}.tmp.$$"
-        val appProcessBin = "(command -v app_process64 || command -v app_process || echo /system/bin/app_process)"
-        return buildString {
-            append("rm -f '$tmpDex' '$REMOTE_DEX_PATH' && ")
-            append("cat > '$tmpDex' && ")
-            append("chmod 0444 '$tmpDex' && ")
-            append("mv -f '$tmpDex' '$REMOTE_DEX_PATH' && ")
-            append("CLASSPATH='$REMOTE_DEX_PATH' ")
-            append("setsid $($appProcessBin) /system/bin --nice-name=vyspot_helper ")
-            append("com.vyto4ka.vyspot.helper.VyspotShellMain ")
-            append("--uid $appUid --token $sessionToken --pkg $packageName ")
-            append("</dev/null >/dev/null 2>&1 &")
         }
     }
 

@@ -16,21 +16,32 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
- * Built-in Wireless ADB client powered by `libadb-android:3.1.0`.
+ * Built-in Wireless ADB client powered by `libadb-android:3.1.1` + `conscrypt-android:2.5.3`.
  *
  * Enforces strict invariants:
  * - Never touches `adb tcpip` or `adb_wifi_enabled` if `ShizukuBridge.isRunning()` is true.
  * - Switches `adbd` to `tcpip:<adbTcpPort>` STRICTLY BEFORE spawning `setsid app_process ... VyspotShellMain`,
  *   so `adbd` restarting onto TCP never tears down the newly spawned `UID 2000` helper process.
+ * - Transfers `helper.dex` over PTY-safe chunked ASCII Base64 with explicit sentinel + spawn ACK
+ *   before closing `AdbStream` (which lacks half-close).
  * - Immediately grants `WRITE_SECURE_SETTINGS` via `CODE_GRANT_PERMISSIONS` and applies optional `StealthDevOptions`.
  */
 object BuiltinAdbStarter {
 
     const val SERVICE_ADB_TLS_PAIRING = "_adb-tls-pairing._tcp"
     const val SERVICE_ADB_TLS_CONNECT = "_adb-tls-connect._tcp"
-    private const val LOOPBACK_HOST = "127.0.0.1"
+    internal const val LOOPBACK_HOST = "127.0.0.1"
+    private const val ADB_STREAM_CHUNK_BYTES = 2048
 
     private val mutex = Mutex()
 
@@ -73,16 +84,18 @@ object BuiltinAdbStarter {
             }
 
             val settings = VyspotStateStore.getSettings(context)
-            val pairingEndpoint = knownPairingEndpoint
-                ?: discoverNsdService(context, SERVICE_ADB_TLS_PAIRING, timeoutMs = 6_000L)
+            // Prefer a fresh NSD lookup in case the user closed and reopened the pairing dialog (new port).
+            val pairingEndpoint = discoverNsdService(context, SERVICE_ADB_TLS_PAIRING, timeoutMs = 1_800L)
+                ?: knownPairingEndpoint
+                ?: discoverNsdService(context, SERVICE_ADB_TLS_PAIRING, timeoutMs = 5_000L)
                 ?: return@withLock Result.failure(IllegalStateException("Wireless Debugging pairing port not found"))
 
             val manager = AdbKeyStore.getConnectionManager(context)
             runCatching { if (manager.isConnected) manager.disconnect() }
 
-            val pairedOk = runCatching {
-                manager.pair(pairingEndpoint.host, pairingEndpoint.port, cleanPin)
-            }.getOrElse { err ->
+            val pairedOk = try {
+                pairWithLoopbackFallback(manager, pairingEndpoint, cleanPin)
+            } catch (err: Throwable) {
                 return@withLock Result.failure(err)
             }
 
@@ -104,6 +117,24 @@ object BuiltinAdbStarter {
             }
 
             Result.success(Unit)
+        }
+    }
+
+    private fun pairWithLoopbackFallback(
+        manager: AbsAdbConnectionManager,
+        endpoint: AdbEndpoint,
+        pinCode: String,
+    ): Boolean {
+        return try {
+            manager.pair(endpoint.host, endpoint.port, pinCode)
+        } catch (err: Throwable) {
+            val isSocketConnectFailure = err is SocketException || err is SocketTimeoutException ||
+                err.cause is SocketException || err.cause is SocketTimeoutException
+            if (isSocketConnectFailure && endpoint.host != LOOPBACK_HOST) {
+                manager.pair(LOOPBACK_HOST, endpoint.port, pinCode)
+            } else {
+                throw err
+            }
         }
     }
 
@@ -151,7 +182,7 @@ object BuiltinAdbStarter {
         }
 
         // 2. NSD Wireless TLS connect (_adb-tls-connect._tcp)
-        val tlsEndpoint = discoverNsdService(context, SERVICE_ADB_TLS_CONNECT, timeoutMs = 2_500L)
+        val tlsEndpoint = discoverNsdService(context, SERVICE_ADB_TLS_CONNECT, timeoutMs = 5_000L)
         if (tlsEndpoint != null && tryConnectEndpoint(manager, tlsEndpoint.host, tlsEndpoint.port)) {
             VyspotStateStore.log("Connected to Wireless TLS adbd ${tlsEndpoint.host}:${tlsEndpoint.port}", notify = false)
             return switchTcpipBeforeSpawn(context, manager, settings, tlsEndpoint)
@@ -206,7 +237,7 @@ object BuiltinAdbStarter {
                     }
                 }
                 if (!reconnected) {
-                    val fallbackTls = discoverNsdService(context, SERVICE_ADB_TLS_CONNECT, timeoutMs = 2_000L)
+                    val fallbackTls = discoverNsdService(context, SERVICE_ADB_TLS_CONNECT, timeoutMs = 3_000L)
                         ?: originalTlsEndpoint
                     if (!tryConnectEndpoint(manager, fallbackTls.host, fallbackTls.port)) {
                         return false
@@ -225,8 +256,9 @@ object BuiltinAdbStarter {
     ): Boolean {
         val dexBytes = runCatching { HelperClient.loadHelperDexBytes(context) }.getOrNull()
             ?: return false
+        val payloadBytes = HelperClient.encodeAdbBase64Payload(dexBytes)
         val (token, latch) = HelperClient.prepareNewHandshake(context)
-        val shellCmd = HelperClient.buildStageAndSpawnShellCommand(
+        val shellCmd = HelperClient.buildAdbBase64StageAndSpawnShellCommand(
             appUid = Process.myUid(),
             sessionToken = token,
             packageName = context.packageName,
@@ -234,12 +266,52 @@ object BuiltinAdbStarter {
 
         val sent = runCatching {
             manager.openStream("shell:$shellCmd").use { stream ->
-                stream.openOutputStream().use { out ->
-                    out.write(dexBytes)
-                    out.flush()
+                val spawnAck = CountDownLatch(1)
+                val readerThread = thread(start = true, isDaemon = true, name = "vyspot-adb-drain") {
+                    val buf = ByteArray(512)
+                    val tail = StringBuilder(512)
+                    runCatching {
+                        val input = stream.openInputStream()
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n > 0) {
+                                tail.append(String(buf, 0, n, Charsets.UTF_8))
+                                if (tail.indexOf(HelperClient.ADB_SPAWN_ACK_MARKER) >= 0) {
+                                    spawnAck.countDown()
+                                }
+                                if (tail.length > 256) {
+                                    tail.delete(0, tail.length - 128)
+                                }
+                            }
+                        }
+                    }
+                    // If peer closed cleanly after finishing the command, release wait immediately.
+                    spawnAck.countDown()
                 }
+
+                val out = stream.openOutputStream()
+                var offset = 0
+                var writeErr: Throwable? = null
+                while (offset < payloadBytes.size) {
+                    val len = minOf(ADB_STREAM_CHUNK_BYTES, payloadBytes.size - offset)
+                    try {
+                        out.write(payloadBytes, offset, len)
+                        offset += len
+                        out.flush()
+                    } catch (err: Throwable) {
+                        writeErr = err
+                        break
+                    }
+                }
+
+                val acked = spawnAck.await(5, TimeUnit.SECONDS)
+                runCatching { readerThread.join(200) }
+                if (writeErr != null && offset < payloadBytes.size && !acked) {
+                    throw writeErr
+                }
+                acked
             }
-            true
         }.getOrDefault(false)
 
         runCatching { manager.disconnect() }
@@ -270,6 +342,20 @@ object BuiltinAdbStarter {
         host: String,
         port: Int,
     ): Boolean {
+        if (connectOnce(manager, host, port)) {
+            return true
+        }
+        if (host != LOOPBACK_HOST) {
+            return connectOnce(manager, LOOPBACK_HOST, port)
+        }
+        return false
+    }
+
+    private fun connectOnce(
+        manager: AbsAdbConnectionManager,
+        host: String,
+        port: Int,
+    ): Boolean {
         runCatching {
             if (manager.isConnected) {
                 manager.disconnect()
@@ -278,6 +364,30 @@ object BuiltinAdbStarter {
         return runCatching {
             manager.connect(host, port) && manager.isConnected
         }.getOrDefault(false)
+    }
+
+    internal fun isLocalInterfaceAddress(address: InetAddress?): Boolean {
+        if (address == null || address.isLoopbackAddress) return true
+        val targetBytes = address.address ?: return false
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching true
+            for (nif in Collections.list(interfaces)) {
+                for (candidate in Collections.list(nif.inetAddresses)) {
+                    if (candidate.address?.contentEquals(targetBytes) == true) {
+                        return@runCatching true
+                    }
+                }
+            }
+            false
+        }.getOrDefault(true)
+    }
+
+    internal fun normalizeHostAddress(address: InetAddress?): String {
+        if (address == null || address.isLoopbackAddress || address.isLinkLocalAddress) {
+            return LOOPBACK_HOST
+        }
+        val raw = address.hostAddress?.substringBefore('%')?.trim().orEmpty()
+        return raw.ifEmpty { LOOPBACK_HOST }
     }
 
     @Suppress("DEPRECATION")
@@ -307,10 +417,15 @@ object BuiltinAdbStarter {
                             override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) = Unit
                             override fun onServiceResolved(resolved: NsdServiceInfo?) {
                                 val port = resolved?.port ?: return
-                                val host = resolved.host?.hostAddress ?: LOOPBACK_HOST
-                                if (port > 0) {
-                                    deferred.complete(AdbEndpoint(host = host, port = port))
-                                }
+                                if (port <= 0) return
+                                val hostAddr = resolved.host
+                                if (!isLocalInterfaceAddress(hostAddr)) return
+                                deferred.complete(
+                                    AdbEndpoint(
+                                        host = normalizeHostAddress(hostAddr),
+                                        port = port,
+                                    ),
+                                )
                             }
                         },
                     )

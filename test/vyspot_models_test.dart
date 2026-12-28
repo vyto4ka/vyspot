@@ -1,0 +1,253 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vyspot/models/vyspot_models.dart';
+import 'package:vyspot/platform/vyspot_platform.dart';
+import 'package:vyspot/utils/formatters.dart';
+
+const String _kContractSnapshotJson = '''
+{
+  "session": {
+    "phase": "idle",
+    "ifaceName": "",
+    "activeChannels": [],
+    "mtu": 1400,
+    "ipv6Active": false,
+    "dnsTarget": "172.19.0.2:53",
+    "rxBytes": 0,
+    "txBytes": 0,
+    "rxBps": 0,
+    "txBps": 0,
+    "activeTcp": 0,
+    "activeUdp": 0,
+    "uptimeSec": 0,
+    "fallbackEndpoint": "",
+    "errorCode": "",
+    "errorMessage": ""
+  },
+  "upstream": {
+    "keqdroidInstalled": false,
+    "keqdroidVersion": "",
+    "vpnActive": false,
+    "vpnOwnerPackage": "",
+    "isKeqdroidTun": false,
+    "vpnMtu": 1400,
+    "vpnHasIpv6": false,
+    "vpnDns": "172.19.0.2",
+    "splitExcludedWarning": false,
+    "socks5Reachable": false
+  },
+  "privilege": {
+    "activeSource": "none",
+    "helperAlive": false,
+    "helperUid": -1,
+    "shizukuRunning": false,
+    "shizukuGranted": false,
+    "adbPaired": false,
+    "pairingInProgress": false,
+    "writeSecureGranted": false,
+    "rootAvailable": false,
+    "probeSupported": false,
+    "probeDetail": ""
+  },
+  "doctor": {
+    "vyspotBatteryUnrestricted": false,
+    "keqdroidBatteryUnrestricted": false,
+    "notificationsGranted": true,
+    "phantomKillerDisabled": true,
+    "oemAutostartAvailable": false,
+    "oemManufacturer": ""
+  },
+  "clients": [
+    {
+      "ip": "192.168.43.52",
+      "mac": "aa:bb:cc:dd:ee:ff",
+      "iface": "wlan1",
+      "state": "REACHABLE"
+    }
+  ],
+  "settings": {
+    "channels": ["wifi"],
+    "upstreamMode": "vpn",
+    "socks5Host": "127.0.0.1",
+    "socks5Port": 1080,
+    "socks5User": "",
+    "socks5Pass": "",
+    "killSwitch": true,
+    "graceWindowMs": 3000,
+    "mtuMode": "auto",
+    "customMtu": 1400,
+    "allowIpv6": true,
+    "customDns": "",
+    "blockDot853": true,
+    "udpNatMode": "eim",
+    "privilegeMode": "auto",
+    "adbTcpPort": 5555,
+    "coldStartNoWifi": true,
+    "stealthDevOptions": false,
+    "fallbackPort": 10800,
+    "themePreset": "dynamic",
+    "amoledBlack": false,
+    "fontFamily": "Rubik",
+    "localeCode": "system"
+  },
+  "logs": [
+    "[12:00:00] vyspot initialized"
+  ]
+}
+''';
+
+void main() {
+  group('AppSnapshot and VyspotSettings contract serialization', () {
+    test('exact round-trip parity with docs/CONTRACTS.md JSON schema', () {
+      final expectedMap =
+          jsonDecode(_kContractSnapshotJson) as Map<String, dynamic>;
+      final parsed = AppSnapshot.fromJsonString(_kContractSnapshotJson);
+      final serialized = parsed.toJson();
+
+      expect(serialized.keys.toSet(), expectedMap.keys.toSet());
+      expect(
+        (serialized['session'] as Map<String, dynamic>).keys.toSet(),
+        (expectedMap['session'] as Map<String, dynamic>).keys.toSet(),
+      );
+      expect(
+        (serialized['upstream'] as Map<String, dynamic>).keys.toSet(),
+        (expectedMap['upstream'] as Map<String, dynamic>).keys.toSet(),
+      );
+      expect(
+        (serialized['privilege'] as Map<String, dynamic>).keys.toSet(),
+        (expectedMap['privilege'] as Map<String, dynamic>).keys.toSet(),
+      );
+      expect(
+        (serialized['doctor'] as Map<String, dynamic>).keys.toSet(),
+        (expectedMap['doctor'] as Map<String, dynamic>).keys.toSet(),
+      );
+      expect(
+        (serialized['settings'] as Map<String, dynamic>).keys.toSet(),
+        (expectedMap['settings'] as Map<String, dynamic>).keys.toSet(),
+      );
+      expect(
+        ((serialized['clients'] as List<dynamic>).first
+                as Map<String, dynamic>)
+            .keys
+            .toSet(),
+        ((expectedMap['clients'] as List<dynamic>).first
+                as Map<String, dynamic>)
+            .keys
+            .toSet(),
+      );
+
+      expect(serialized, equals(expectedMap));
+      expect(
+        AppSnapshot.fromJsonString(parsed.toJsonString()),
+        equals(parsed),
+      );
+    });
+
+    test('default constructors match contract defaults and tolerate missing keys', () {
+      final emptyParsed = AppSnapshot.fromJson(const <String, dynamic>{});
+      const defaults = AppSnapshot();
+
+      expect(emptyParsed, equals(defaults));
+      expect(defaults.session.phase, 'idle');
+      expect(defaults.session.mtu, 1400);
+      expect(defaults.session.dnsTarget, '172.19.0.2:53');
+      expect(defaults.upstream.vpnDns, '172.19.0.2');
+      expect(defaults.privilege.activeSource, 'none');
+      expect(defaults.privilege.helperUid, -1);
+      expect(defaults.doctor.notificationsGranted, isTrue);
+      expect(defaults.doctor.phantomKillerDisabled, isTrue);
+      expect(defaults.settings.channels, const <String>['wifi']);
+      expect(defaults.settings.upstreamMode, 'vpn');
+      expect(defaults.settings.socks5Host, '127.0.0.1');
+      expect(defaults.settings.socks5Port, 1080);
+      expect(defaults.settings.killSwitch, isTrue);
+      expect(defaults.settings.graceWindowMs, 3000);
+      expect(defaults.settings.customMtu, 1400);
+      expect(defaults.settings.blockDot853, isTrue);
+      expect(defaults.settings.udpNatMode, 'eim');
+      expect(defaults.settings.adbTcpPort, 5555);
+      expect(defaults.settings.fallbackPort, 10800);
+      expect(defaults.settings.themePreset, 'dynamic');
+      expect(defaults.settings.fontFamily, 'Rubik');
+      expect(defaults.settings.localeCode, 'system');
+
+      expect(AppSnapshot.fromJsonString('not-valid-json'), equals(defaults));
+      expect(AppSnapshot.fromJsonString(''), equals(defaults));
+    });
+
+    test('copyWith updates fields immutably', () {
+      const base = VyspotSettings();
+      final updated = base.copyWith(
+        channels: const <String>['wifi', 'usb'],
+        upstreamMode: 'socks5',
+        amoledBlack: true,
+        localeCode: 'en',
+      );
+
+      expect(base.channels, const <String>['wifi']);
+      expect(updated.channels, const <String>['wifi', 'usb']);
+      expect(updated.upstreamMode, 'socks5');
+      expect(updated.amoledBlack, isTrue);
+      expect(updated.localeCode, 'en');
+      expect(updated == base, isFalse);
+    });
+  });
+
+  group('VyspotFormatters', () {
+    test('formats byte rates in Russian and English', () {
+      expect(VyspotFormatters.formatSpeed(0, russian: true), '0 Б/с');
+      expect(VyspotFormatters.formatSpeed(512, russian: false), '512 B/s');
+      expect(
+        VyspotFormatters.formatSpeed(1536, russian: true),
+        '1.5 КБ/с',
+      );
+      expect(
+        VyspotFormatters.formatSpeed(2 * 1024 * 1024, russian: false),
+        '2.0 MB/s',
+      );
+      expect(
+        VyspotFormatters.formatSpeed(150 * 1024 * 1024, russian: true),
+        '150 МБ/с',
+      );
+    });
+
+    test('formats byte totals and uptime with tabular digits', () {
+      expect(VyspotFormatters.formatBytes(2048, russian: true), '2.0 КБ');
+      expect(
+        VyspotFormatters.formatBytes(5 * 1024 * 1024, russian: false),
+        '5.0 MB',
+      );
+
+      expect(VyspotFormatters.formatUptime(0), '00:00');
+      expect(VyspotFormatters.formatUptime(65), '01:05');
+      expect(VyspotFormatters.formatUptime(3661), '01:01:01');
+    });
+
+    test('classifies physical client interfaces', () {
+      expect(
+        VyspotFormatters.formatClientInterface('wlan1'),
+        'Wi-Fi (wlan1)',
+      );
+      expect(
+        VyspotFormatters.formatClientInterface('rndis0'),
+        'USB (rndis0)',
+      );
+      expect(
+        VyspotFormatters.formatClientInterface('eth0'),
+        'Ethernet (eth0)',
+      );
+    });
+  });
+
+  group('MethodChannelVyspotPlatform fallback', () {
+    test('returns default AppSnapshot when plugin is missing', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const platform = MethodChannelVyspotPlatform();
+      final initial = await platform.getInitialSnapshot();
+      expect(initial, equals(const AppSnapshot()));
+      expect(await platform.getSystemThemeSeed(), isNull);
+      expect(await platform.stopSession(), isFalse);
+    });
+  });
+}

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">vyspot</string>
+
+    <string name="qs_tile_label">vyspot</string>
+    <string name="qs_tile_starting">Запуск…</string>
+    <string name="qs_tile_running">Раздача активна</string>
+    <string name="qs_tile_reconnecting">Ожидание VPN…</string>
+    <string name="qs_tile_idle">Выкл</string>
+
+    <string name="notif_channel_session_name">Сетевой мост раздачи VPN</string>
+    <string name="notif_channel_session_desc">Статус активной сессии раздачи vyspot</string>
+    <string name="notif_session_title_running">Раздача vyspot активна</string>
+    <string name="notif_session_title_starting">Запуск сетевого моста vyspot…</string>
+    <string name="notif_session_title_reconnecting">Переподключение к VPN-апстриму…</string>
+    <string name="notif_session_title_fallback">Локальный прокси vyspot активен</string>
+    <string name="notif_action_stop">Остановить</string>
+
+    <string name="notif_channel_adb_name">Сопряжение Wireless ADB</string>
+    <string name="notif_channel_adb_desc">Однократный ввод 6-значного кода сопряжения встроенного Wireless ADB</string>
+    <string name="notif_adb_searching_title">Поиск отладки по Wi-Fi…</string>
+    <string name="notif_adb_searching_text">Откройте Для разработчиков -> Отладка по Wi-Fi -> Подключить устройство с помощью кода</string>
+    <string name="notif_adb_found_title">Отладка по Wi-Fi найдена</string>
+    <string name="notif_adb_found_text">Введите 6-значный код сопряжения с экрана настроек (порт %1$d)</string>
+    <string name="notif_adb_action_pair">Ввести 6 цифр PIN</string>
+    <string name="notif_adb_input_hint">6-значный код сопряжения</string>
+    <string name="notif_adb_pairing_progress">Сопряжение и запуск хелпера vyspot…</string>
+    <string name="notif_adb_paired_ok">Сопряжение выполнено — хелпер активен (UID 2000)</string>
+    <string name="notif_adb_paired_fail">Ошибка сопряжения: %1$s</string>
+</resources>

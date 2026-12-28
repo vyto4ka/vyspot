@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">vyspot</string>
+
+    <string name="qs_tile_label">vyspot</string>
+    <string name="qs_tile_starting">Starting…</string>
+    <string name="qs_tile_running">Sharing VPN</string>
+    <string name="qs_tile_reconnecting">Reconnecting…</string>
+    <string name="qs_tile_idle">Off</string>
+
+    <string name="notif_channel_session_name">VPN Hotspot Bridge</string>
+    <string name="notif_channel_session_desc">Persistent status of the vyspot tethering relay</string>
+    <string name="notif_session_title_running">vyspot hotspot active</string>
+    <string name="notif_session_title_starting">Starting vyspot bridge…</string>
+    <string name="notif_session_title_reconnecting">Waiting for VPN upstream…</string>
+    <string name="notif_session_title_fallback">vyspot local proxy active</string>
+    <string name="notif_action_stop">Stop</string>
+
+    <string name="notif_channel_adb_name">Wireless ADB Pairing</string>
+    <string name="notif_channel_adb_desc">One-time 6-digit pairing code prompt for built-in Wireless ADB</string>
+    <string name="notif_adb_searching_title">Searching for Wireless Debugging…</string>
+    <string name="notif_adb_searching_text">Open Developer Options -> Wireless debugging -> Pair device with pairing code</string>
+    <string name="notif_adb_found_title">Wireless Debugging found</string>
+    <string name="notif_adb_found_text">Enter the 6-digit pairing code shown on screen (port %1$d)</string>
+    <string name="notif_adb_action_pair">Enter 6-digit PIN</string>
+    <string name="notif_adb_input_hint">6-digit pairing code</string>
+    <string name="notif_adb_pairing_progress">Pairing and starting vyspot helper…</string>
+    <string name="notif_adb_paired_ok">Wireless ADB paired — helper active (UID 2000)</string>
+    <string name="notif_adb_paired_fail">Pairing failed: %1$s</string>
+</resources>

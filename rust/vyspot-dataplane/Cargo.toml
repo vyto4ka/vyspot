@@ -1,0 +1,39 @@
+[package]
+name = "vyspot-dataplane"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Userspace VPN tethering dataplane for vyspot"
+
+[lib]
+name = "vyspot_dataplane"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+smoltcp = { version = "0.12", default-features = false, features = [
+    "std",
+    "alloc",
+    "medium-ip",
+    "proto-ipv4",
+    "proto-ipv6",
+    "socket-tcp",
+    "async",
+] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "io-util",
+    "sync",
+    "time",
+    "macros",
+] }
+jni = "0.21"
+socket2 = "0.6"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

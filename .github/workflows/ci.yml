@@ -1,0 +1,126 @@
+name: CI and APK Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  NDK_VERSION: '28.2.13676358'
+
+jobs:
+  rust-dataplane:
+    name: Rust Dataplane (Test & Clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/vyspot-dataplane
+
+      - name: Run cargo test
+        run: cargo test --manifest-path rust/vyspot-dataplane/Cargo.toml
+
+      - name: Run cargo clippy
+        run: cargo clippy --manifest-path rust/vyspot-dataplane/Cargo.toml --all-targets -- -D warnings
+
+  build-android:
+    name: Verify & Build Android APKs (arm64-v8a & armeabi-v7a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK packages and NDK
+        run: |
+          SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Set up Rust for Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/vyspot-dataplane
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build and test helper.dex (UID 2000)
+        run: bash tool/build_helper_dex.sh
+
+      - name: Cross-compile Rust dataplane (.so)
+        run: bash tool/build_rust_android.sh all
+
+      - name: Analyze and test Flutter & kequi
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter test packages/kequi
+
+      - name: Run Android JVM unit tests
+        run: |
+          flutter build apk --debug --config-only
+          ./android/gradlew -p android :app:testDebugUnitTest
+
+      - name: Build arm64-v8a release APK (unsigned/debug-fallback)
+        run: |
+          mkdir -p dist
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk dist/vyspot-0.1.0-arm64-v8a.apk
+          unzip -l dist/vyspot-0.1.0-arm64-v8a.apk | grep "lib/arm64-v8a/libvyspot_dataplane.so"
+          unzip -l dist/vyspot-0.1.0-arm64-v8a.apk | grep "assets/helper/helper.dex"
+          ! unzip -l dist/vyspot-0.1.0-arm64-v8a.apk | grep -E "lib/(armeabi-v7a|x86|x86_64)/"
+
+      - name: Build armeabi-v7a release APK (unsigned/debug-fallback)
+        run: |
+          flutter build apk --release --target-platform android-arm
+          cp build/app/outputs/flutter-apk/app-release.apk dist/vyspot-0.1.0-armeabi-v7a.apk
+          unzip -l dist/vyspot-0.1.0-armeabi-v7a.apk | grep "lib/armeabi-v7a/libvyspot_dataplane.so"
+          unzip -l dist/vyspot-0.1.0-armeabi-v7a.apk | grep "assets/helper/helper.dex"
+          ! unzip -l dist/vyspot-0.1.0-armeabi-v7a.apk | grep -E "lib/(arm64-v8a|x86|x86_64)/"
+          sha256sum dist/*.apk > dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload built APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyspot-0.1.0-android-apks
+          path: dist/
+          if-no-files-found: error

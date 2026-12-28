@@ -1,0 +1,281 @@
+{
+  "@@locale": "ru",
+  "appTitle": "vyspot",
+  "navDashboard": "Раздача",
+  "navClients": "Клиенты",
+  "navSettings": "Настройки",
+
+  "noticeSplitExcluded": "vyspot исключён из сплит-туннеля keqdroid (правило outside-vpn). Добавьте vyspot в список проксируемых приложений или переключите апстрим в SOCKS5",
+  "actionOpenKeqdroid": "Открыть keqdroid",
+
+  "privilegeSetupTitle": "Требуется доступ UID 2000",
+  "privilegeSetupBody": "Для прозрачной маршрутизации без root подключите Shizuku или выполните однократное сопряжение Wireless ADB",
+  "privilegeSetupPairing": "Ожидание 6-значного кода сопряжения в уведомлении",
+  "actionConnectShizuku": "Подключить Shizuku",
+  "actionPairWirelessAdb": "Спарить Wireless ADB (6-значный PIN в шторке)",
+  "actionOpenWirelessDebugging": "Открыть отладку по Wi-Fi",
+  "actionSwitchFallback": "Local Proxy Fallback",
+
+  "phaseIdle": "Остановлено",
+  "phaseStarting": "Запуск сетевого моста",
+  "phaseRunning": "Раздача активна",
+  "phaseReconnecting": "Переподключение апстрима",
+  "phaseStopping": "Остановка",
+  "phaseError": "Ошибка сессии",
+
+  "actionStart": "Запустить раздачу",
+  "actionStop": "Остановить раздачу",
+  "statusReadyTtl": "Готов к запуску · TTL 64",
+  "statusActiveInterface": "{iface} · TTL 64",
+  "@statusActiveInterface": {
+    "placeholders": {
+      "iface": {
+        "type": "String"
+      }
+    }
+  },
+  "statusLocalProxyActive": "Локальный прокси · {endpoint}",
+  "@statusLocalProxyActive": {
+    "placeholders": {
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+
+  "metricDownload": "Приём",
+  "metricUpload": "Отдача",
+  "metricClients": "Клиенты",
+  "metricUptime": "Время",
+
+  "sectionChannels": "Каналы раздачи",
+  "channelWifi": "Wi-Fi",
+  "channelUsb": "USB",
+  "channelEthernet": "Ethernet",
+
+  "sectionUpstream": "Апстрим",
+  "upstreamKeqdroidTun": "keqdroid · TUN · MTU {mtu} · {dns}",
+  "@upstreamKeqdroidTun": {
+    "placeholders": {
+      "mtu": {
+        "type": "int"
+      },
+      "dns": {
+        "type": "String"
+      }
+    }
+  },
+  "upstreamSystemVpn": "Системный VPN · MTU {mtu} · {dns}",
+  "@upstreamSystemVpn": {
+    "placeholders": {
+      "mtu": {
+        "type": "int"
+      },
+      "dns": {
+        "type": "String"
+      }
+    }
+  },
+  "upstreamNoVpn": "Системный VPN не активен",
+  "upstreamKeqdroidSocks": "keqdroid · SOCKS5 {endpoint}",
+  "@upstreamKeqdroidSocks": {
+    "placeholders": {
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+  "upstreamSocksOffline": "SOCKS5 {endpoint} · ожидание",
+  "@upstreamSocksOffline": {
+    "placeholders": {
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+  "upstreamFallbackSummary": "Local Proxy Fallback · порт {port}",
+  "@upstreamFallbackSummary": {
+    "placeholders": {
+      "port": {
+        "type": "int"
+      }
+    }
+  },
+
+  "stackDual": "IPv4 + IPv6 Dual-Stack",
+  "stackIpv4Only": "Только IPv4",
+  "privNone": "UID 2000 не активен",
+  "privHelper": "UID 2000 · Helper",
+  "privShizuku": "UID 2000 · Shizuku",
+  "privAdb": "UID 2000 · Wireless ADB",
+  "privRoot": "UID 0 · Native Root",
+
+  "bridgeSummaryTitle": "Параметры сетевого моста",
+  "bridgeInterface": "Интерфейс",
+  "bridgeInterfaceNone": "Не активен",
+  "bridgeMtu": "MTU",
+  "bridgeIpFamily": "Семейство IP",
+  "bridgeDns": "DNS",
+  "bridgeTtl": "Нормализация TTL",
+  "bridgeTtlValue": "64",
+  "bridgeActiveFlows": "Активные потоки",
+  "bridgeFlowsValue": "TCP {tcp} · UDP {udp}",
+  "@bridgeFlowsValue": {
+    "placeholders": {
+      "tcp": {
+        "type": "int"
+      },
+      "udp": {
+        "type": "int"
+      }
+    }
+  },
+  "bridgeTrafficTotal": "Трафик за сессию",
+
+  "fallbackCardTitle": "Локальный прокси-сервер",
+  "fallbackEndpointLabel": "Адрес прокси (SOCKS5 / HTTP)",
+  "fallbackPacLabel": "Автонастройка PAC URL",
+  "actionCopy": "Копировать",
+  "copiedToClipboard": "Скопировано в буфер обмена",
+
+  "clientsSectionTitle": "Подключённые клиенты (ARP / NDP)",
+  "actionRefresh": "Обновить",
+  "clientsEmptyTitle": "Нет подключённых устройств",
+  "clientsEmptyBody": "Подключите клиент к точке доступа Wi-Fi, по USB-кабелю или Ethernet",
+
+  "settingsUpstreamSection": "Апстрим и защита",
+  "upstreamModeTitle": "Режим апстрима",
+  "upstreamModeVpn": "Системный VPN / keqdroid TUN",
+  "upstreamModeSocks5": "SOCKS5 прокси keqdroid",
+  "upstreamModeFallback": "Локальный прокси без ADB",
+  "socks5ConfigTitle": "Параметры SOCKS5 прокси",
+  "socks5HostLabel": "Хост SOCKS5",
+  "socks5PortLabel": "Порт SOCKS5",
+  "socks5UserLabel": "Имя пользователя",
+  "socks5PassLabel": "Пароль",
+  "socks5AuthNone": "Без авторизации",
+  "socks5AuthConfigured": "Логин: {user}",
+  "@socks5AuthConfigured": {
+    "placeholders": {
+      "user": {
+        "type": "String"
+      }
+    }
+  },
+  "killSwitchTitle": "Kill Switch",
+  "killSwitchSubtitle": "Мгновенно закрывать шлюз EgressGate при потере VPN",
+  "graceWindowTitle": "Окно переподключения",
+  "graceWindowMsValue": "{ms} мс",
+  "@graceWindowMsValue": {
+    "placeholders": {
+      "ms": {
+        "type": "int"
+      }
+    }
+  },
+  "mtuModeTitle": "Режим MTU",
+  "mtuModeAuto": "Авто из VPN",
+  "mtuModeManual": "Ручной",
+  "customMtuTitle": "Значение MTU ({mtu})",
+  "@customMtuTitle": {
+    "placeholders": {
+      "mtu": {
+        "type": "int"
+      }
+    }
+  },
+  "allowIpv6Title": "Разрешить IPv6 при наличии в VPN",
+  "allowIpv6Subtitle": "Включать Dual-Stack на testtun только при наличии маршрута ::/0",
+  "fallbackPortTitle": "Порт Local Proxy Fallback",
+
+  "settingsDnsNatSection": "DNS и UDP NAT",
+  "customDnsTitle": "Кастомный DNS",
+  "customDnsAutoSubtitle": "Авто из VPN ({dns})",
+  "@customDnsAutoSubtitle": {
+    "placeholders": {
+      "dns": {
+        "type": "String"
+      }
+    }
+  },
+  "customDnsHint": "Пусто — авто 172.19.0.2 из VPN",
+  "blockDotTitle": "Блокировать клиентский DoT (:853)",
+  "blockDotSubtitle": "Сохраняет маршрутизацию FakeIP и доменных правил keqdroid",
+  "udpNatModeTitle": "Режим UDP NAT",
+  "udpNatEim": "Endpoint-Independent (игры и звонки)",
+  "udpNatPerDst": "Per-Destination (строгие IP-правила)",
+
+  "settingsPrivilegeSection": "Привилегии и встроенный ADB",
+  "privilegeModeTitle": "Источник привилегий",
+  "privilegeModeAuto": "Auto",
+  "privilegeModeShizuku": "Shizuku",
+  "privilegeModeAdb": "ADB",
+  "privilegeModeRoot": "Root",
+  "pairAdbTileTitle": "Спарить Wireless ADB (ввод PIN в уведомлении)",
+  "pairAdbTileSubtitle": "Поиск порта по NSD и ввод 6-значного кода через шторку",
+  "wirelessDebugTileTitle": "Настройки отладки по Wi-Fi",
+  "wirelessDebugTileSubtitle": "Открыть системное меню для получения кода сопряжения",
+  "probeTileTitle": "Проверить совместимость (ProbeRunner)",
+  "probeNotRunSubtitle": "Проверить доступность TestNetworkManager и setPreferTestNetworks",
+  "probeSupportedSubtitle": "Совместимо · {detail}",
+  "@probeSupportedSubtitle": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "probeUnsupportedSubtitle": "Не подтверждено · {detail}",
+  "@probeUnsupportedSubtitle": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "adbTcpPortTitle": "Порт ADB TCP",
+  "coldStartTitle": "Холодный старт без Wi-Fi (Android 11–16)",
+  "coldStartSubtitle": "Временный LocalOnlyHotspot для запуска хелпера после ребута",
+  "stealthDevTitle": "Stealth-скрытие меню разработчика для банков",
+  "stealthDevSubtitle": "Сбрасывать флаги отладки сразу после старта хелпера",
+
+  "settingsDoctorSection": "Service Doctor",
+  "doctorVyspotBattery": "Батарея vyspot без ограничений",
+  "doctorKeqdroidBattery": "Батарея keqdroid",
+  "doctorPhantomKiller": "Phantom Process Killer",
+  "doctorOemAutostart": "OEM автозапуск",
+  "doctorOk": "В норме",
+  "doctorNeedsAttention": "Требуется настройка",
+  "doctorKeqdroidMissing": "keqdroid не установлен",
+  "actionFix": "Исправить",
+
+  "settingsAppearanceSection": "Оформление и диагностика",
+  "themePresetTitle": "Цветовой пресет",
+  "themeDynamic": "Системный Material You",
+  "themeOcean": "Океан",
+  "themeEmerald": "Изумруд",
+  "themeAmber": "Янтарь",
+  "themeGraphite": "Графит",
+  "amoledBlackTitle": "AMOLED Pure Black",
+  "amoledBlackSubtitle": "Чистый чёрный фон #000000 в тёмной теме для OLED-экранов",
+  "fontFamilyTitle": "Шрифт",
+  "fontSystem": "Системный",
+  "languageTitle": "Язык интерфейса",
+  "languageSystem": "Системный",
+  "languageRussian": "Русский",
+  "languageEnglish": "English",
+  "diagnosticLogTitle": "Журнал диагностики",
+  "diagnosticLogSubtitle": "Записей в буфере: {count}",
+  "@diagnosticLogSubtitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "logsEmpty": "Журнал диагностики пуст",
+  "actionClear": "Очистить",
+  "actionSave": "Сохранить",
+  "actionCancel": "Отмена",
+  "actionClose": "Закрыть"
+}

@@ -7,6 +7,7 @@ import '../app/vyspot_theme.dart';
 import '../l10n/app_localizations.dart';
 import '../models/vyspot_models.dart';
 import '../providers/vyspot_providers.dart';
+import '../utils/formatters.dart';
 
 class SettingsTab extends ConsumerStatefulWidget {
   const SettingsTab({
@@ -1060,18 +1061,18 @@ class _DiagnosticsLogSheet extends ConsumerWidget {
                   child: Text(l10n.actionClear),
                 ),
                 FilledButton.tonal(
-                  onPressed: logs.isEmpty
-                      ? null
-                      : () async {
-                          final snack = AppSnack.of(context);
-                          await Clipboard.setData(
-                            ClipboardData(text: logs.join('\n')),
-                          );
-                          snack.showSnackBar(
-                            SnackBar(content: Text(l10n.copiedToClipboard)),
-                            replace: true,
-                          );
-                        },
+                  onPressed: () async {
+                    final snack = AppSnack.of(context);
+                    await Clipboard.setData(
+                      ClipboardData(
+                        text: VyspotFormatters.buildDiagnosticReport(snapshot),
+                      ),
+                    );
+                    snack.showSnackBar(
+                      SnackBar(content: Text(l10n.copiedToClipboard)),
+                      replace: true,
+                    );
+                  },
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,

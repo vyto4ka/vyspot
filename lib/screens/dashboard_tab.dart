@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kequi/kequi.dart';
 
@@ -214,6 +215,21 @@ class _DashboardTabState extends ConsumerState<DashboardTab>
             text: session.errorCode.isNotEmpty
                 ? '${session.errorCode}: ${session.errorMessage}'
                 : session.errorMessage,
+            action: _CompactNoticeButton(
+              label: l10n.actionCopy,
+              onPressed: () async {
+                final snack = AppSnack.of(context);
+                await Clipboard.setData(
+                  ClipboardData(
+                    text: VyspotFormatters.buildDiagnosticReport(snapshot),
+                  ),
+                );
+                snack.showSnackBar(
+                  SnackBar(content: Text(l10n.copiedToClipboard)),
+                  replace: true,
+                );
+              },
+            ),
           ),
           const SizedBox(height: ExpressiveSpacing.medium),
         ],

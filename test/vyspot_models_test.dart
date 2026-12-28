@@ -238,6 +238,31 @@ void main() {
         'Ethernet (eth0)',
       );
     });
+
+    test('builds diagnostic report with error and logs without leaking secrets', () {
+      const snap = AppSnapshot(
+        session: SessionState(
+          phase: 'error',
+          errorCode: 'ERR_DATAPLANE_START_FAILED',
+          errorMessage: 'AsyncFd::register failed (fd=42)',
+        ),
+        privilege: PrivilegeState(
+          activeSource: 'adb',
+          helperAlive: true,
+          helperUid: 2000,
+        ),
+        settings: VyspotSettings(
+          socks5User: 'demo-user',
+          socks5Pass: 'super-secret-pass',
+        ),
+        logs: <String>['[00:28:01.123] Step 5/7 nativeStart'],
+      );
+      final report = VyspotFormatters.buildDiagnosticReport(snap);
+      expect(report, contains('ERR_DATAPLANE_START_FAILED'));
+      expect(report, contains('AsyncFd::register failed (fd=42)'));
+      expect(report, contains('[00:28:01.123] Step 5/7 nativeStart'));
+      expect(report, isNot(contains('super-secret-pass')));
+    });
   });
 
   group('MethodChannelVyspotPlatform fallback', () {

@@ -324,11 +324,11 @@ object VyspotStateStore {
     const val KEY_ADB_PAIRED = "adb_paired"
     const val KEY_BOOT_WARMUP_ENABLED = "boot_warmup_enabled"
     const val KEY_LIVE_PHASE = "live_phase"
-    const val MAX_LOG_LINES = 200
+    const val MAX_LOG_LINES = 500
 
     const val ACTION_STATE_CHANGED = "com.vyto4ka.vyspot.action.STATE_CHANGED"
 
-    private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+    private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
 
     private val lock = Any()
     private var initialized = false
@@ -358,7 +358,14 @@ object VyspotStateStore {
             val adbPaired = prefs.getBoolean(KEY_ADB_PAIRED, false)
             privilegeState = privilegeState.copy(adbPaired = adbPaired)
             if (logRing.isEmpty()) {
-                appendLogLocked("vyspot initialized")
+                val envInfo = runCatching {
+                    val abis = android.os.Build.SUPPORTED_ABIS?.joinToString(",") ?: "?"
+                    "device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, " +
+                        "android=${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT}), " +
+                        "abis=$abis, dataplaneLoaded=${DataplaneJni.isLoaded}" +
+                        if (DataplaneJni.loadError.isNotEmpty()) " (${DataplaneJni.loadError})" else ""
+                }.getOrDefault("env=unknown")
+                appendLogLocked("vyspot initialized: $envInfo")
             }
             initialized = true
         }
@@ -533,7 +540,9 @@ object VyspotStateStore {
         if (logRing.size >= MAX_LOG_LINES) {
             logRing.removeFirst()
         }
-        logRing.addLast(formatLogEntry(message))
+        val formatted = formatLogEntry(message)
+        logRing.addLast(formatted)
+        runCatching { android.util.Log.i("vyspot", message) }
     }
 
     private fun buildSnapshotLocked(): AppSnapshotData = AppSnapshotData(

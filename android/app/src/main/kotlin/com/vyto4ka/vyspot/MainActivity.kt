@@ -200,12 +200,11 @@ class MainActivity : FlutterActivity() {
                 val rawMap = call.arguments as? Map<*, *>
                 val settings = VyspotSettingsData.fromMap(rawMap)
                 mainScope.launch {
-                    VyspotForegroundService.launchHostOnly(applicationContext)
                     val outcome = withContext(Dispatchers.IO) {
                         SessionStateMachine.startSession(applicationContext, settings)
                     }
-                    if (!outcome.ok) {
-                        VyspotForegroundService.launchStop(applicationContext)
+                    if (outcome.ok) {
+                        VyspotForegroundService.launchHostOnly(applicationContext)
                     }
                     result.success(outcome.toResultMap())
                 }

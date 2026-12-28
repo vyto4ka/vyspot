@@ -10,6 +10,7 @@ pub mod tun_device;
 pub mod udp_nat;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
 
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -17,6 +18,31 @@ use jni::JNIEnv;
 
 use crate::engine::{DataplaneConfig, DataplaneEngine};
 use crate::stats::DataplaneStats;
+
+static LAST_START_ERROR: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_last_start_error(msg: impl Into<String>) {
+    if let Ok(mut guard) = LAST_START_ERROR.lock() {
+        *guard = msg.into();
+    }
+}
+
+pub fn get_last_start_error() -> String {
+    LAST_START_ERROR
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn format_panic_payload(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        format!("Rust panic: {s}")
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        format!("Rust panic: {s}")
+    } else {
+        "Rust panic (non-string payload)".to_string()
+    }
+}
 
 fn default_error_stats_json(err_msg: &str) -> String {
     let stats = DataplaneStats {
@@ -34,26 +60,67 @@ pub extern "system" fn Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeStart<
     _this_or_class: JObject<'local>,
     config_json: JString<'local>,
 ) -> jlong {
+    set_last_start_error("");
     let result = catch_unwind(AssertUnwindSafe(|| -> jlong {
         if config_json.is_null() {
+            set_last_start_error("configJson is null");
             return 0;
         }
-        let Ok(raw_json) = env.get_string(&config_json) else {
-            return 0;
+        let raw_json = match env.get_string(&config_json) {
+            Ok(s) => s,
+            Err(e) => {
+                set_last_start_error(format!("JNI get_string(configJson) failed: {e}"));
+                return 0;
+            }
         };
-        let Ok(json_str) = raw_json.to_str() else {
-            return 0;
+        let json_str = match raw_json.to_str() {
+            Ok(s) => s,
+            Err(e) => {
+                set_last_start_error(format!("configJson UTF-8 decode failed: {e}"));
+                return 0;
+            }
         };
-        let Ok(cfg) = serde_json::from_str::<DataplaneConfig>(json_str) else {
-            return 0;
+        let cfg = match serde_json::from_str::<DataplaneConfig>(json_str) {
+            Ok(c) => c,
+            Err(e) => {
+                set_last_start_error(format!("DataplaneConfig JSON parse failed: {e}"));
+                return 0;
+            }
         };
         match DataplaneEngine::start(cfg) {
             Ok(engine) => Box::into_raw(Box::new(engine)) as jlong,
-            Err(_) => 0,
+            Err(err) => {
+                set_last_start_error(err);
+                0
+            }
         }
     }));
 
-    result.unwrap_or(0)
+    match result {
+        Ok(handle) => handle,
+        Err(panic_payload) => {
+            set_last_start_error(format_panic_payload(panic_payload));
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vyto4ka_vyspot_service_DataplaneJni_nativeGetLastStartError<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _this_or_class: JObject<'local>,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> jstring {
+        let msg = get_last_start_error();
+        match env.new_string(msg) {
+            Ok(jstr) => jstr.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -1054,5 +1121,47 @@ mod tests {
         assert_eq!(got, b"TCP_DNS_FAKEIP_RESP");
 
         engine.stop();
+    }
+
+    #[test]
+    fn async_tun_register_error_reports_fd_details_and_preserves_fd_ownership() {
+        use std::os::fd::AsRawFd;
+
+        // /dev/null is not epollable (EPERM), so AsyncFd::register must fail with rich fd diagnostics
+        // AND must leave the caller's fd open so Kotlin's cleanup never triggers an fdsan double-close.
+        let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+        let raw_fd = file.as_raw_fd();
+
+        let cfg = DataplaneConfig {
+            tun_fd: raw_fd,
+            mtu: 1400,
+            ipv6_enabled: false,
+            upstream_mode: "vpn".to_string(),
+            vpn_net_handle: 0,
+            dns_target: "172.19.0.2:53".to_string(),
+            block_dot_853: true,
+            udp_nat_mode: "eim".to_string(),
+            egress_gate_open: true,
+            socks5_addr: String::new(),
+            socks5_user: String::new(),
+            socks5_pass: String::new(),
+            fallback_enabled: false,
+            fallback_listen_addr: "127.0.0.1:0".to_string(),
+        };
+
+        let err = DataplaneEngine::start(cfg)
+            .err()
+            .expect("starting on non-epollable /dev/null must fail");
+        assert!(err.contains("AsyncFd::register failed"), "unexpected err: {err}");
+        assert!(err.contains(&format!("fd={raw_fd}")), "missing fd in err: {err}");
+        assert!(err.contains("/dev/null"), "missing target in err: {err}");
+
+        // Verify fd is still valid and was NOT closed inside Rust
+        let flags_after = unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
+        assert!(flags_after >= 0, "Rust must not close raw_fd on start failure");
+        drop(file);
+
+        crate::set_last_start_error(err.clone());
+        assert_eq!(crate::get_last_start_error(), err);
     }
 }

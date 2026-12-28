@@ -1,3 +1,5 @@
+import '../models/vyspot_models.dart';
+
 class VyspotFormatters {
   const VyspotFormatters._();
 
@@ -89,5 +91,51 @@ class VyspotFormatters {
       return medium;
     }
     return '$medium ($iface)';
+  }
+
+  static String buildDiagnosticReport(AppSnapshot snapshot) {
+    final s = snapshot.session;
+    final p = snapshot.privilege;
+    final u = snapshot.upstream;
+    final d = snapshot.doctor;
+    final cfg = snapshot.settings;
+
+    final buf = StringBuffer()
+      ..writeln('=== vyspot diagnostics ===')
+      ..writeln(
+        'session: phase=${s.phase}, iface=${s.ifaceName}, mtu=${s.mtu}, '
+        'ipv6=${s.ipv6Active}, dns=${s.dnsTarget}, channels=${s.activeChannels.join(",")}',
+      );
+    if (s.errorCode.isNotEmpty || s.errorMessage.isNotEmpty) {
+      buf.writeln('error: [${s.errorCode}] ${s.errorMessage}');
+    }
+    buf
+      ..writeln(
+        'privilege: source=${p.activeSource}, helperAlive=${p.helperAlive}, '
+        'uid=${p.helperUid}, shizuku=${p.shizukuRunning}/${p.shizukuGranted}, '
+        'adbPaired=${p.adbPaired}, writeSecure=${p.writeSecureGranted}, '
+        'probe=${p.probeSupported} (${p.probeDetail})',
+      )
+      ..writeln(
+        'upstream: mode=${cfg.upstreamMode}, keqdroid=${u.keqdroidInstalled} '
+        '(${u.keqdroidVersion}), vpnActive=${u.vpnActive}, owner=${u.vpnOwnerPackage}, '
+        'vpnMtu=${u.vpnMtu}, vpnIpv6=${u.vpnHasIpv6}, vpnDns=${u.vpnDns}, '
+        'splitExcluded=${u.splitExcludedWarning}, socks5Ok=${u.socks5Reachable}',
+      )
+      ..writeln(
+        'settings: channels=${cfg.channels.join(",")}, privMode=${cfg.privilegeMode}, '
+        'mtuMode=${cfg.mtuMode}/${cfg.customMtu}, allowIpv6=${cfg.allowIpv6}, '
+        'killSwitch=${cfg.killSwitch}, udpNat=${cfg.udpNatMode}',
+      )
+      ..writeln(
+        'doctor: oem=${d.oemManufacturer}, vyspotBat=${d.vyspotBatteryUnrestricted}, '
+        'keqdroidBat=${d.keqdroidBatteryUnrestricted}, notif=${d.notificationsGranted}, '
+        'phantomDisabled=${d.phantomKillerDisabled}',
+      )
+      ..writeln('--- logs (${snapshot.logs.length}) ---');
+    for (final line in snapshot.logs) {
+      buf.writeln(line);
+    }
+    return buf.toString().trimRight();
   }
 }

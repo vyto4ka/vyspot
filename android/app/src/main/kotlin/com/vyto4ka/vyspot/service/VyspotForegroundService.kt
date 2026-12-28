@@ -124,7 +124,12 @@ class VyspotForegroundService : Service() {
             }
 
             ACTION_HOST_ONLY -> {
-                promoteToForeground(VyspotStateStore.getSession())
+                val cur = VyspotStateStore.getSession()
+                promoteToForeground(cur)
+                if (!cur.isActive && cur.phase != SessionSnapshot.PHASE_STARTING) {
+                    stopForegroundAndSelf()
+                    return START_NOT_STICKY
+                }
                 return START_STICKY
             }
 

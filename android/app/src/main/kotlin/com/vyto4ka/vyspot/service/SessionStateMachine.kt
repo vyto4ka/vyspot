@@ -8,7 +8,6 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.system.Os
 import com.vyto4ka.vyspot.doctor.ServiceDoctor
 import com.vyto4ka.vyspot.privilege.HelperClient
 import com.vyto4ka.vyspot.privilege.PrivilegeCoordinator
@@ -149,7 +148,12 @@ object SessionStateMachine {
                 errorMessage = "",
             )
         }
-        VyspotStateStore.log("Starting vyspot session (mode=${settings.upstreamMode}, channels=${settings.channels.joinToString(",")})")
+        VyspotStateStore.log(
+            "Starting vyspot session (mode=${settings.upstreamMode}, channels=${settings.channels.joinToString(",")}, " +
+                "privMode=${settings.privilegeMode}, mtuMode=${settings.mtuMode}/${settings.customMtu}, " +
+                "allowIpv6=${settings.allowIpv6}, dataplaneLoaded=${DataplaneJni.isLoaded}" +
+                (if (DataplaneJni.loadError.isNotEmpty()) ", loadErr=${DataplaneJni.loadError}" else "") + ")",
+        )
 
         VyspotStateStore.updateDoctor(notify = false, snapshot = ServiceDoctor.inspect(appCtx))
 
@@ -159,17 +163,28 @@ object SessionStateMachine {
 
         // 1. Ensure UID 2000 / UID 0 helper
         val helperReady = PrivilegeCoordinator.ensureHelper(appCtx, settings)
-        if (!helperReady || !HelperClient.isAlive()) {
+        val helperAlive = HelperClient.isAlive()
+        val privAfterHelper = VyspotStateStore.getPrivilege()
+        VyspotStateStore.log(
+            "Step 1/7 Helper: ready=$helperReady, alive=$helperAlive, source=${privAfterHelper.activeSource}, uid=${privAfterHelper.helperUid}",
+            notify = false,
+        )
+        if (!helperReady || !helperAlive) {
             return@withLock failStartLocked(
                 appCtx,
                 ERR_PRIVILEGE_UNAVAILABLE,
-                "Privileged helper (UID 2000 / Shizuku / Wireless ADB) is not connected",
+                "Privileged helper (UID 2000 / Shizuku / Wireless ADB) is not connected (source=${privAfterHelper.activeSource})",
             )
         }
 
         // 2. Run TestNetworkManager capability probe
         val probe = HelperClient.runProbe()
         PrivilegeCoordinator.refreshState(appCtx)
+        VyspotStateStore.log(
+            "Step 2/7 Probe: supported=${probe?.supported}, hasTestNet=${probe?.hasTestNetwork}, " +
+                "hasPreferTest=${probe?.hasPreferTestNetworks}, sdk=${probe?.sdkInt}, uid=${probe?.uid}, detail=${probe?.detail}",
+            notify = false,
+        )
         if (probe != null && !probe.supported) {
             return@withLock failStartLocked(
                 appCtx,
@@ -181,6 +196,13 @@ object SessionStateMachine {
         // 3. Validate upstream (VPN + two-step Self-Probe, or SOCKS5)
         val upstreamEval = UpstreamMonitor.evaluate(appCtx, settings, performActiveProbes = true)
         VyspotStateStore.updateUpstream(notify = false) { upstreamEval.snapshot }
+        VyspotStateStore.log(
+            "Step 3/7 Upstream: vpnActive=${upstreamEval.vpnDetails.vpnActive}, owner=${upstreamEval.snapshot.vpnOwnerPackage}, " +
+                "netHandle=${upstreamEval.vpnDetails.networkHandle}, vpnMtu=${upstreamEval.vpnDetails.vpnMtu}, " +
+                "ipv6=${upstreamEval.vpnDetails.vpnHasIpv6}, dns=${upstreamEval.vpnDetails.vpnDns}, " +
+                "selfProbe=${upstreamEval.selfProbeResult}, socks5Ok=${upstreamEval.snapshot.socks5Reachable}",
+            notify = false,
+        )
 
         when (settings.upstreamMode) {
             "vpn" -> {
@@ -226,6 +248,11 @@ object SessionStateMachine {
 
         // 4. Create testtunN via UID 2000 helper
         val tunRes = HelperClient.setupTestTun(resolvedMtu, resolvedIpv6)
+        VyspotStateStore.log(
+            "Step 4/7 setupTestTun(mtu=$resolvedMtu, ipv6=$resolvedIpv6): ok=${tunRes.ok}, " +
+                "iface=${tunRes.ifaceName}, pfdFd=${tunRes.pfd?.fd ?: -1}, err=${tunRes.errorMessage}",
+            notify = false,
+        )
         if (!tunRes.ok || tunRes.pfd == null) {
             return@withLock failStartLocked(
                 appCtx,
@@ -236,20 +263,15 @@ object SessionStateMachine {
         heldTunPfd = tunRes.pfd
         usedHelperControlPlane = true
 
-        // 5. Duplicate FD via Os.dup and detach raw descriptor for Rust Dataplane ownership
+        // 5. Duplicate FD cleanly and detach raw descriptor for Rust Dataplane ownership
         val rustTunFd = runCatching {
-            val rawDup = Os.dup(tunRes.pfd.fileDescriptor)
-            try {
-                ParcelFileDescriptor.dup(rawDup).detachFd()
-            } finally {
-                runCatching { Os.close(rawDup) }
-            }
+            ParcelFileDescriptor.dup(tunRes.pfd.fileDescriptor).detachFd()
         }.getOrElse { err ->
             rollbackInternalLocked(appCtx)
             return@withLock failStartLocked(
                 appCtx,
                 ERR_TEST_TUN_FAILED,
-                "Failed to dup testtunN file descriptor: ${err.message}",
+                "Failed to dup testtunN file descriptor (${err.javaClass.simpleName}: ${err.message})",
             )
         }
 
@@ -263,27 +285,34 @@ object SessionStateMachine {
             settings = settings,
             fallbackEnabled = false,
         )
+        VyspotStateStore.log(
+            "Step 5/7 nativeStart: rustTunFd=$rustTunFd, mtu=$resolvedMtu, ipv6=$resolvedIpv6, " +
+                "mode=${settings.upstreamMode}, vpnHandle=$vpnHandle, dns=$resolvedDns, udpNat=${settings.udpNatMode}",
+            notify = false,
+        )
 
-        val handle = if (DataplaneJni.isLoaded) {
-            DataplaneJni.nativeStart(configJson)
-        } else {
-            0L
-        }
-        if (handle <= 0L) {
+        val startRes = DataplaneJni.startWithDetail(configJson)
+        if (startRes.handle <= 0L) {
             runCatching { ParcelFileDescriptor.adoptFd(rustTunFd).close() }
             rollbackInternalLocked(appCtx)
+            val detail = startRes.errorDetail.ifEmpty { "Failed to initialize Rust userspace dataplane engine" }
             return@withLock failStartLocked(
                 appCtx,
                 ERR_DATAPLANE_START_FAILED,
-                "Failed to initialize Rust userspace dataplane engine",
+                detail,
             )
         }
-        dataplaneHandle = handle
+        dataplaneHandle = startRes.handle
         activeVpnNetHandle = vpnHandle
         activeDnsTarget = resolvedDns
+        VyspotStateStore.log("Step 5/7 nativeStart OK: handle=${startRes.handle}", notify = false)
 
         // 6. Enable setPreferTestNetworks(true) in AOSP Tethering
         val preferRes = HelperClient.setPreferTestNetworks(true)
+        VyspotStateStore.log(
+            "Step 6/7 setPreferTestNetworks(true): ok=${preferRes.ok}, msg=${preferRes.message}",
+            notify = false,
+        )
         if (!preferRes.ok) {
             rollbackInternalLocked(appCtx)
             return@withLock failStartLocked(
@@ -299,11 +328,14 @@ object SessionStateMachine {
         for (channel in settings.channels) {
             val tetherType = HelperClient.channelToTetheringType(channel) ?: continue
             val tRes = HelperClient.startTethering(tetherType)
+            VyspotStateStore.log(
+                "Step 7/7 startTethering($channel, type=$tetherType): ok=${tRes.ok}, msg=${tRes.message}",
+                notify = false,
+            )
             if (tRes.ok) {
                 startedChannels.add(channel)
             } else {
                 lastTetherError = tRes.message
-                VyspotStateStore.log("Channel $channel failed to start: ${tRes.message}", notify = false)
             }
         }
 
@@ -368,16 +400,19 @@ object SessionStateMachine {
             fallbackEnabled = true,
         )
 
-        val handle = if (DataplaneJni.isLoaded) DataplaneJni.nativeStart(configJson) else 0L
-        if (handle <= 0L) {
+        val startRes = DataplaneJni.startWithDetail(configJson)
+        if (startRes.handle <= 0L) {
+            val detail = startRes.errorDetail.ifEmpty {
+                "Failed to bind Local Proxy Fallback on port ${settings.fallbackPort}"
+            }
             return failStartLocked(
                 appCtx,
                 ERR_DATAPLANE_START_FAILED,
-                "Failed to bind Local Proxy Fallback on port ${settings.fallbackPort}",
+                detail,
             )
         }
 
-        dataplaneHandle = handle
+        dataplaneHandle = startRes.handle
         usedHelperControlPlane = false
         activeVpnNetHandle = vpnHandle
         activeDnsTarget = resolvedDns

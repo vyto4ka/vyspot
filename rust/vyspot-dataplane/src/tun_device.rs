@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::time::Instant as SmolInstant;
@@ -12,30 +12,68 @@ pub struct AsyncTunFd {
     inner: AsyncFd<OwnedFd>,
 }
 
+fn describe_fd(fd: RawFd) -> String {
+    let target = std::fs::read_link(format!("/proc/self/fd/{fd}"))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|e| format!("readlink_err({e})"));
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let mode_str = if unsafe { libc::fstat(fd, &mut st) } == 0 {
+        format!("mode=0o{:o}", st.st_mode)
+    } else {
+        format!("fstat_err({})", io::Error::last_os_error())
+    };
+    format!("fd={fd} target={target} {mode_str}")
+}
+
 impl AsyncTunFd {
     /// Takes ownership of `fd`, puts it into `O_NONBLOCK` mode, and registers it with Tokio `AsyncFd`.
+    /// On error, does NOT close `fd` so the caller retains ownership and can close it safely without double-close.
     pub fn from_raw_fd(fd: RawFd) -> io::Result<Self> {
         if fd < 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "tunFd must be >= 0",
+                format!("tunFd must be >= 0 (got {fd})"),
             ));
         }
 
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
         if flags < 0 {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            return Err(io::Error::new(
+                err.kind(),
+                format!("fcntl(F_GETFL) failed ({}): {err}", describe_fd(fd)),
+            ));
         }
         if (flags & libc::O_NONBLOCK) == 0 {
             let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
             if rc < 0 {
-                return Err(io::Error::last_os_error());
+                let err = io::Error::last_os_error();
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!(
+                        "fcntl(F_SETFL, O_NONBLOCK) failed ({}, flags=0x{flags:x}): {err}",
+                        describe_fd(fd)
+                    ),
+                ));
             }
         }
 
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
         // SAFETY: `OwnedFd` exclusively owns `fd` and closes it only after `AsyncFd` deregisters on drop.
-        let inner = unsafe { AsyncFd::register(owned) }?;
+        let inner = match unsafe { AsyncFd::register(owned) } {
+            Ok(registered) => registered,
+            Err(reg_err) => {
+                // Release ownership back to caller so Kotlin's cleanup never triggers an fdsan double-close.
+                let (returned_fd, io_err) = reg_err.into_parts();
+                let err_msg = format!(
+                    "AsyncFd::register failed ({}, flags=0x{flags:x}): {io_err}",
+                    describe_fd(fd)
+                );
+                let io_kind = io_err.kind();
+                let _ = returned_fd.into_raw_fd();
+                return Err(io::Error::new(io_kind, err_msg));
+            }
+        };
         Ok(Self { inner })
     }
 

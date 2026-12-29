@@ -1,6 +1,8 @@
 package com.vyto4ka.vyspot.helper;
 
+import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.Executor;
 
 /**
  * Host JVM unit tests for vyspot privileged helper module (pure Java, run with `java -ea`).
@@ -24,6 +26,7 @@ public final class HelperUnitTest {
         testDumpsysVpnOwnerParser();
         testValidIfaceNameAndSupportedTetherTypes();
         testShellExecRunAndCapture();
+        testTetheringMethodOverloadResolution();
 
         System.out.println("HelperUnitTest: ALL " + passedTests + " test suites passed.");
     }
@@ -365,6 +368,76 @@ public final class HelperUnitTest {
         assert timeoutRes.exitCode == -2 : "Expected exitCode=-2 on timeout, got " + timeoutRes.exitCode;
         assert !timeoutRes.isSuccess();
         assert timeoutRes.stderr.contains("timeout");
+        passedTests++;
+    }
+
+    private static final class FakeTetheringRequest {
+    }
+
+    private interface FakeStartCallback {
+    }
+
+    private interface FakeStopCallback {
+    }
+
+    @SuppressWarnings("unused")
+    private static final class FakeDualOverloadTetheringManager {
+        public void startTethering(int type, Executor executor, FakeStartCallback cb) {
+        }
+
+        public void startTethering(FakeTetheringRequest req, Executor executor, FakeStartCallback cb) {
+        }
+
+        public void stopTethering(int type) {
+        }
+
+        public void stopTethering(FakeTetheringRequest req, Executor executor, FakeStopCallback cb) {
+        }
+    }
+
+    @SuppressWarnings("unused")
+    private static final class FakeIntOnlyTetheringManager {
+        public void startTethering(int type, Executor executor, FakeStartCallback cb) {
+        }
+    }
+
+    private static void testTetheringMethodOverloadResolution() {
+        Method reqMethod = TetheringController.findTetheringMethod(
+                FakeDualOverloadTetheringManager.class,
+                "startTethering",
+                FakeTetheringRequest.class,
+                FakeStartCallback.class
+        );
+        assert reqMethod != null : "Expected TetheringRequest overload to be found";
+        assert reqMethod.getParameterTypes()[0] == FakeTetheringRequest.class
+                : "Expected FakeTetheringRequest param, got " + reqMethod.getParameterTypes()[0];
+
+        Method intFallback = TetheringController.findTetheringMethod(
+                FakeIntOnlyTetheringManager.class,
+                "startTethering",
+                FakeTetheringRequest.class,
+                FakeStartCallback.class
+        );
+        assert intFallback == null : "int overload must not match FakeTetheringRequest";
+
+        Method intMethod = TetheringController.findTetheringMethod(
+                FakeIntOnlyTetheringManager.class,
+                "startTethering",
+                int.class,
+                FakeStartCallback.class
+        );
+        assert intMethod != null : "Expected int overload fallback to be found";
+        assert intMethod.getParameterTypes()[0] == int.class;
+
+        Method stopMethod = TetheringController.findTetheringMethod(
+                FakeDualOverloadTetheringManager.class,
+                "stopTethering",
+                FakeTetheringRequest.class,
+                FakeStopCallback.class
+        );
+        assert stopMethod != null : "Expected stopTethering(Request, Executor, Callback) to be found";
+        assert stopMethod.getParameterTypes()[0] == FakeTetheringRequest.class;
+
         passedTests++;
     }
 

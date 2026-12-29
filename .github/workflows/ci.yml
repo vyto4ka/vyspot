@@ -103,6 +103,7 @@ jobs:
           bash tool/shrink_apk.sh armeabi-v7a dist/vyspot-nightly-armeabi-v7a.apk
 
           APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+          AAPT2="${ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
 
           verify_apk() {
             local apk="$1"
@@ -111,6 +112,7 @@ jobs:
             unzip -l "${apk}" | grep -q "lib/${abi}/libvyspot_dataplane.so"
             unzip -l "${apk}" | grep -q "lib/${abi}/libcpu_affinity.so"
             unzip -l "${apk}" | grep -q "assets/helper/helper.dex"
+            "${AAPT2}" dump badging "${apk}" | grep -qE "^application: .*icon='[^']+\.(xml|png)'"
 
             if [[ "${abi}" == "arm64-v8a" ]]; then
               ! unzip -l "${apk}" | grep -qE "lib/(armeabi-v7a|x86|x86_64)/"

@@ -242,12 +242,21 @@ public final class TetheringController {
             );
 
             Executor directExecutor = Runnable::run;
-            Method startMethod = findMethodByArity(tm.getClass(), "startTethering", 3);
+            Method startMethod = findTetheringMethod(
+                    tm.getClass(), "startTethering", request.getClass(), callbackIface
+            );
+            Object firstArg = request;
+            if (startMethod == null) {
+                startMethod = findTetheringMethod(
+                        tm.getClass(), "startTethering", int.class, callbackIface
+                );
+                firstArg = type;
+            }
             if (startMethod == null) {
                 return TestNetworkController.ActionResult.err("TetheringManager.startTethering method not found");
             }
             startMethod.setAccessible(true);
-            startMethod.invoke(tm, request, directExecutor, callbackProxy);
+            startMethod.invoke(tm, firstArg, directExecutor, callbackProxy);
 
             boolean completed = latch.await(TETHERING_CALLBACK_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             if (!completed) {
@@ -296,10 +305,12 @@ public final class TetheringController {
 
             // 2. Android 16+ stopTethering(TetheringRequest, Executor, StopTetheringCallback).
             try {
-                Method stopReqMethod = findMethodByArity(tm.getClass(), "stopTethering", 3);
+                Object request = buildTetheringRequest(type, false);
+                Class<?> stopCbIface = Class.forName("android.net.TetheringManager$StopTetheringCallback");
+                Method stopReqMethod = findTetheringMethod(
+                        tm.getClass(), "stopTethering", request.getClass(), stopCbIface
+                );
                 if (stopReqMethod != null) {
-                    Object request = buildTetheringRequest(type, false);
-                    Class<?> stopCbIface = Class.forName("android.net.TetheringManager$StopTetheringCallback");
                     final CountDownLatch latch = new CountDownLatch(1);
                     final AtomicInteger failCode = new AtomicInteger(0);
                     Object cbProxy = Proxy.newProxyInstance(
@@ -991,9 +1002,26 @@ public final class TetheringController {
                 || pkg.startsWith("android.net.");
     }
 
-    private static Method findMethodByArity(Class<?> clazz, String name, int arity) {
+    static Method findTetheringMethod(
+            Class<?> clazz,
+            String name,
+            Class<?> firstParamType,
+            Class<?> callbackIface
+    ) {
         for (Method m : ProbeRunner.getAllMethods(clazz)) {
-            if (name.equals(m.getName()) && m.getParameterTypes().length == arity) {
+            if (!name.equals(m.getName())) {
+                continue;
+            }
+            Class<?>[] params = m.getParameterTypes();
+            if (params.length != 3) {
+                continue;
+            }
+            boolean firstMatches = (firstParamType == int.class)
+                    ? (params[0] == int.class)
+                    : (params[0] != int.class && params[0].isAssignableFrom(firstParamType));
+            if (firstMatches
+                    && Executor.class.isAssignableFrom(params[1])
+                    && params[2].isAssignableFrom(callbackIface)) {
                 return m;
             }
         }

@@ -6,10 +6,10 @@ usage() {
 Usage: tool/shrink_apk.sh <arm64-v8a|armeabi-v7a> [output_apk_path] [extra flutter build args...]
 
 Builds a release Flutter APK for a single ABI, then runs post-processing:
-  1. aapt2 optimize --shorten-resource-paths (when available)
-  2. Deflate level 9 recompression (keeping resources.arsc ZIP_STORED for Android 11+)
-  3. zipalign -f -p 4
-  4. apksigner sign (android/key.properties or debug keystore) + apksigner verify --verbose
+  1. Deflate level 9 recompression (keeping resources.arsc ZIP_STORED for Android 11+ and preserving .xml/.png paths)
+  2. zipalign -f -p 4
+  3. apksigner sign (android/key.properties or debug keystore) + apksigner verify --verbose
+  4. aapt2 dump badging check that launcher icon keeps a valid .xml/.png extension
 EOF
   exit 2
 }
@@ -112,16 +112,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Do NOT run `aapt2 optimize --shorten-resource-paths`: it strips `.xml` extensions
+# (e.g. `res/mipmap-anydpi-v26/ic_launcher.xml` -> `res/Fu`), which causes Android
+# ResourcesImpl.loadDrawableForCookie() to decode XML icons as PNG and fall back
+# to the default green Android robot icon.
 STAGE_APK="$BUILT_APK"
-
-if [[ -n "$AAPT2_BIN" ]]; then
-  OPT_APK="${TMP_DIR}/optimized.apk"
-  echo "[shrink-apk] Running aapt2 optimize --shorten-resource-paths..."
-  "$AAPT2_BIN" optimize --shorten-resource-paths -o "$OPT_APK" "$STAGE_APK"
-  STAGE_APK="$OPT_APK"
-else
-  echo "[shrink-apk] WARNING: aapt2 not found; skipping resource path shortening" >&2
-fi
 
 RECOMP_APK="${TMP_DIR}/recompressed.apk"
 echo "[shrink-apk] Recompressing APK entries (zlib level 9; resources.arsc kept ZIP_STORED)..."
@@ -244,6 +239,16 @@ VYSPOT_KS_PASS="$KS_PASS" VYSPOT_KEY_PASS="$KEY_PASS" "$APKSIGNER_BIN" sign \
 
 echo "[shrink-apk] Verifying APK signature..."
 "$APKSIGNER_BIN" verify --verbose "$SIGNED_APK"
+
+if [[ -n "$AAPT2_BIN" ]]; then
+  echo "[shrink-apk] Verifying launcher icon resource path..."
+  ICON_LINE="$("$AAPT2_BIN" dump badging "$SIGNED_APK" | grep -E "^application: .*icon='[^']+'" | head -n 1 || true)"
+  echo "[shrink-apk] ${ICON_LINE}"
+  if ! printf '%s\n' "$ICON_LINE" | grep -qE "icon='[^']+\.(xml|png)'"; then
+    echo "ERROR: Invalid launcher icon path in APK badging (missing .xml/.png extension): ${ICON_LINE}" >&2
+    exit 1
+  fi
+fi
 
 mkdir -p "$(dirname "$OUTPUT_APK")"
 cp -f "$SIGNED_APK" "$OUTPUT_APK"

@@ -1,0 +1,5 @@
+First working release of vyspot for Android 12-17:
+- Fixed Android 14-17 arm64 and ColorOS 17 startup (Rust handle registry, com.android.shell attribution, TestNetwork keep-alive, active hotspot restart, and upstream verification).
+- Fixed Root access (Magisk, KernelSU, SukiSU, APatch, SuperSU) and UDP DNS after VPN reconnects.
+- Added notification permission prompt, custom adaptive app icon, and splash screen.
+- Fixed full-width settings cards in AMOLED Pure Black and shrank APK size with R8.

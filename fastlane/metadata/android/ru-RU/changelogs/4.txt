@@ -1,0 +1,5 @@
+Первая рабочая версия vyspot для Android 12–17:
+- Исправлен запуск на Android 14–17 arm64 и ColorOS 17 (реестр дескрипторов Rust, shell-атрибуция, keep-alive testtunN, перезапуск активной точки доступа и проверка upstream).
+- Исправлена работа Root-доступа (Magisk, KernelSU, SukiSU, APatch, SuperSU) и UDP DNS после переподключения VPN.
+- Добавлен запрос разрешения на уведомления, фирменная иконка и splash-экран.
+- Выправлена вёрстка настроек в AMOLED Pure Black и уменьшен размер APK через R8.

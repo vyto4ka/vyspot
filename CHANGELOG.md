@@ -4,18 +4,24 @@
 
 ## [Unreleased]
 
-### 🐛 Исправлено
-- **Запуск на Android 14–17 arm64 (ARM64 pointer tagging / TBI / MTE, OPPO Find X9 Ultra / ColorOS 17):** передача сырого указателя `Box::into_raw` в JNI заменена на потокобезопасный реестр монотонных положительных дескрипторов `EngineRegistry` в Rust (`libvyspot_dataplane.so`), а проверки дескрипторов в `DataplaneJni` и `SessionStateMachine` защищены от отрицательных значений и `double-close`.
-- **Вызов `TetheringManager.startTethering` / `stopTethering` на Android 16–17:** рефлексивный поиск перегрузок в `helper.dex` переведён с поиска по числу аргументов на строгую проверку типов параметров (`TetheringRequest`, `Executor`, `Callback` с резервным откатом на `int`-перегрузку), что устраняет `IllegalArgumentException` при разном порядке методов ART.
-- **UDP DNS `:53` после переподключения (hot re-pinning):** в `DnsHijacker` добавлен `borrow_and_update()` для `epoch_rx`, устраняющий мгновенную отмену последующих UDP DNS-запросов после смены ноды VPN или цикла `EgressGate`.
-- **Запрос Root-прав (Magisk, KernelSU / KernelSU-Next / SukiSU, APatch, SuperSU):** добавлен модуль `RootShell` с 30-секундным таймаутом подтверждения диалога Magisk, каскадом флагов (`--mount-master` -> `-mm` -> `-c` -> `0 sh -c`) без спама повторными диалогами при отказе, копированием `helper.dex` из `cacheDir` без `stdin`-гонки, поддержкой скрытого `su` в KernelSU/APatch, каскадным fallback на Wireless ADB в режиме `auto` и кнопкой «Подключить Root (su)» на Главной и в Настройках.
-- **Полная ширина фоновых блоков в настройках:** в `ExpressiveGroup` (`packages/kequi`) и карточках `SettingsTab` включён `CrossAxisAlignment.stretch`, исправляющий суженные подложки у «Окна переподключения», «Цветового пресета» и «Шрифта» (особенно заметные в теме AMOLED Pure Black).
+<!-- Добавляйте сюда изменения для следующего релиза -->
 
-### ✨ Новое
-- **Запрос разрешения на уведомления (`POST_NOTIFICATIONS`):** добавлен диалог запроса уведомлений при старте, при случайном закрытии, при возврате в приложение (`onResume`) и перед сопряжением Wireless ADB / запуском сессии, а также баннер на Главной и строка «Уведомления» в `Service Doctor`.
-- **Фирменная иконка и splash-экран:** адаптивная + `monochrome` (Material You) иконка в плоском геометрическом стиле и фирменной палитре, объединённой с `vysh` и `vyttery`.
-- **Сжатие APK и `helper.dex`:** сборка `helper.dex` переведена на `R8` (`-19.9%` размера), включён `R8 fullMode` и `--obfuscate --split-debug-info`, добавлен пайплайн постобработки `tool/shrink_apk.sh` (deflate level 9, `zipalign -f -p 4`, `apksigner verify` и проверка валидности пути иконки через `aapt2 dump badging`).
-- **Обновлённый CI, rolling `nightly` и CLI-релизы:** единый composite action, скользящий pre-release `nightly` на каждый коммит с кодом в `main`, отдельные циферные релизы `vX.Y.Z` из `CHANGELOG.md` (`tool/release/make_notes.py`, `prepare_release.sh`, `publish_release.sh`), метаданные `fastlane/` и расширенный набор unit- и widget-тестов.
+## [0.1.0] - 2026-12-29
+> Первая стабильная рабочая версия: прозрачная раздача VPN на Android 12–17, фирменная иконка, Root, сжатие APK и обновлённый интерфейс
+
+### Исправлено
+- **Запуск на Android 14–17 arm64 (ARM64 pointer tagging / TBI / MTE, OPPO Find X9 Ultra / ColorOS 17):** передача сырого указателя из Rust в JNI заменена на потокобезопасный реестр монотонных положительных дескрипторов `EngineRegistry`, а проверки дескрипторов в `DataplaneJni` и `SessionStateMachine` защищены от отрицательных значений и повторного закрытия.
+- **Переключение upstream тетеринга на `testtunN` (Android 12–17 / ColorOS 17):** контекст `helper.dex` перебазирован на `com.android.shell` (`mAttributionSource` / `mOpPackageName`) для всех системных сервисов, добавлена строгая регистрация keep-alive `requestNetwork(TRANSPORT_TEST)` до `setupTestNetwork`, DNS-конфигурация `LinkProperties`, сброс устаревшего `setPreferTestNetworks` (`false -> true`), принудительный перезапуск уже активной точки доступа, резервный запуск и остановка SoftAP через `WifiManager` и обязательная проверка `Current upstream interface(s)` по `dumpsys tethering` с откатом при утечке на мобильную сеть.
+- **Выбор перегрузок `TetheringManager.startTethering` / `stopTethering` на Android 16–17:** рефлексивный поиск методов в `helper.dex` переведён на строгую проверку типов параметров, что устраняет `IllegalArgumentException` при разном порядке методов в ART.
+- **UDP DNS `:53` после переподключения (hot re-pinning):** в `DnsHijacker` добавлен `borrow_and_update()` для `epoch_rx`, устраняющий отмену последующих UDP DNS-запросов после смены узла VPN или срабатывания `EgressGate`.
+- **Запрос Root-прав (Magisk, KernelSU / KernelSU-Next / SukiSU, APatch, SuperSU):** добавлен модуль `RootShell` с 30-секундным ожиданием диалога Magisk, каскадом флагов без спама повторными запросами при отказе, безопасным копированием `helper.dex` через `cacheDir`, поддержкой скрытого `su` и автоматическим откатом на Wireless ADB в режиме `auto`.
+- **Вёрстка экрана настроек и клиентов:** в `ExpressiveGroup` (`packages/kequi`) и карточках `SettingsTab` включён `CrossAxisAlignment.stretch` (исправлены суженные подложки в AMOLED Pure Black), а в списке клиентов символы стрелок заменены на векторные иконки.
+
+### Новое
+- **Запрос разрешения на уведомления (`POST_NOTIFICATIONS`):** добавлен диалог запроса при старте, повторный показ при случайном закрытии или возврате в приложение, проверка перед сопряжением Wireless ADB и запуском раздачи, баннер на Главной и строка в Service Doctor.
+- **Фирменная иконка и splash-экран:** адаптивная и монохромная (Material You) иконка в плоском геометрическом стиле в общей палитре с `vysh` и `vyttery`.
+- **Сжатие APK и `helper.dex`:** сборка `helper.dex` переведена на R8, включён R8 fullMode и разделение отладочной информации, добавлен пайплайн `tool/shrink_apk.sh` с проверкой `aapt2 dump badging` и 16 КБ выравнивания ELF.
+- **CI, rolling `nightly`, CLI-релизы и документация:** скользящий pre-release `nightly`, версионные релизы `vX.Y.Z` из `CHANGELOG.md`, метаданные `fastlane/`, обновлённый `README.md` со скриншотами и расширенный набор тестов.
 
 ## [0.0.3] - 2026-12-28
 > Удержание состояния ошибки старта, диагностика Rust JNI и копирование отчёта
@@ -47,7 +53,8 @@
 - **Android-сервис и источники привилегий:** `VyspotForegroundService`, двухшаговый `Self-Probe` для защиты от блокировки `keqdroid:outside-vpn`, атомарный Kill Switch `EgressGate`, поддержка внешнего `Shizuku` (`Shizuku-API`), встроенного `Wireless ADB` без `BIND_ACCESSIBILITY_SERVICE` и `Root`.
 - **Интерфейс Flutter + `packages/kequi`:** Material 3 Expressive, Material You / AMOLED Black, локализация RU / EN, управление режимами и мониторинг сессии, а также автоматическая сборка APK в GitHub Actions.
 
-[Unreleased]: https://github.com/vyto4ka/vyspot/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/vyto4ka/vyspot/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/vyto4ka/vyspot/compare/v0.0.3...v0.1.0
 [0.0.3]: https://github.com/vyto4ka/vyspot/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/vyto4ka/vyspot/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/vyto4ka/vyspot/releases/tag/v0.0.1

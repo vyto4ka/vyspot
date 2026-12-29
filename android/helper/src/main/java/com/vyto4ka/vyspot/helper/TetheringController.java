@@ -63,8 +63,10 @@ public final class TetheringController {
     );
 
     private final Context systemContext;
+    private volatile Context shellContext;
     private final Set<Integer> activeSessionTypes = new LinkedHashSet<>();
     private volatile boolean preferTestActive = false;
+    private volatile boolean startedViaWifiManager = false;
 
     public TetheringController(Context systemContext) {
         this.systemContext = systemContext;
@@ -136,6 +138,15 @@ public final class TetheringController {
         }
     }
 
+    static boolean shouldRetryWithoutEntitlement(TestNetworkController.ActionResult res) {
+        if (res == null || res.ok || res.message == null) {
+            return false;
+        }
+        return res.message.contains("SecurityException")
+                || res.message.contains("NO_CHANGE_TETHERING_PERMISSION")
+                || res.message.contains("code=14");
+    }
+
     public synchronized TestNetworkController.ActionResult startTethering(int type) {
         if (!isSupportedTetherType(type)) {
             return TestNetworkController.ActionResult.err("Unsupported tethering type: " + type);
@@ -144,14 +155,37 @@ public final class TetheringController {
         Object tm = getTetheringManager();
         if (tm != null) {
             TestNetworkController.ActionResult res = startViaTetheringManager(tm, type, true);
-            if (!res.ok && res.message.contains("SecurityException")) {
-                // Retry without setExemptFromEntitlementCheck in case OEM shell lacks TETHER_PRIVILEGED.
+            if (shouldRetryWithoutEntitlement(res)) {
+                // Retry without setExemptFromEntitlementCheck / setConnectivityScope
+                // in case OEM shell lacks TETHER_PRIVILEGED and relies on WRITE_SETTINGS.
                 res = startViaTetheringManager(tm, type, false);
             }
             if (res.ok) {
+                startedViaWifiManager = false;
                 activeSessionTypes.add(type);
+                return res;
+            }
+            if (type == HelperProtocol.TETHERING_WIFI && shouldRetryWithoutEntitlement(res)) {
+                TestNetworkController.ActionResult wifiRes = startViaWifiManagerSoftAp();
+                if (wifiRes.ok) {
+                    startedViaWifiManager = true;
+                    activeSessionTypes.add(type);
+                    return wifiRes;
+                }
+                return TestNetworkController.ActionResult.err(
+                        res.message + "; WifiManager fallback failed: " + wifiRes.message
+                );
             }
             return res;
+        }
+
+        if (type == HelperProtocol.TETHERING_WIFI) {
+            TestNetworkController.ActionResult wifiRes = startViaWifiManagerSoftAp();
+            if (wifiRes.ok) {
+                startedViaWifiManager = true;
+                activeSessionTypes.add(type);
+                return wifiRes;
+            }
         }
 
         // Fallback for API 26-29: ConnectivityManager / IConnectivityManager.
@@ -285,6 +319,14 @@ public final class TetheringController {
     }
 
     private TestNetworkController.ActionResult stopSingleTetheringType(int type) {
+        if (type == HelperProtocol.TETHERING_WIFI && startedViaWifiManager) {
+            TestNetworkController.ActionResult wifiStop = stopViaWifiManagerSoftAp();
+            if (wifiStop.ok) {
+                startedViaWifiManager = false;
+                return wifiStop;
+            }
+        }
+
         Object tm = getTetheringManager();
         if (tm != null) {
             // 1. Classic stopTethering(int type) on TetheringManager.
@@ -298,6 +340,13 @@ public final class TetheringController {
                         return TestNetworkController.ActionResult.ok("ok");
                     } catch (Throwable t) {
                         Throwable cause = TestNetworkController.unwrapThrowable(t);
+                        if (type == HelperProtocol.TETHERING_WIFI) {
+                            TestNetworkController.ActionResult wifiStop = stopViaWifiManagerSoftAp();
+                            if (wifiStop.ok) {
+                                startedViaWifiManager = false;
+                                return wifiStop;
+                            }
+                        }
                         return TestNetworkController.ActionResult.err("stopTethering failed: " + formatError(cause));
                     }
                 }
@@ -347,6 +396,13 @@ public final class TetheringController {
                     stopReqMethod.invoke(tm, request, directExecutor, cbProxy);
                     latch.await(TETHERING_CALLBACK_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                     if (failCode.get() != 0) {
+                        if (type == HelperProtocol.TETHERING_WIFI) {
+                            TestNetworkController.ActionResult wifiStop = stopViaWifiManagerSoftAp();
+                            if (wifiStop.ok) {
+                                startedViaWifiManager = false;
+                                return wifiStop;
+                            }
+                        }
                         return TestNetworkController.ActionResult.err(
                                 "onStopTetheringFailed: code=" + failCode.get()
                         );
@@ -355,6 +411,13 @@ public final class TetheringController {
                 }
             } catch (Throwable t) {
                 Throwable cause = TestNetworkController.unwrapThrowable(t);
+                if (type == HelperProtocol.TETHERING_WIFI) {
+                    TestNetworkController.ActionResult wifiStop = stopViaWifiManagerSoftAp();
+                    if (wifiStop.ok) {
+                        startedViaWifiManager = false;
+                        return wifiStop;
+                    }
+                }
                 return TestNetworkController.ActionResult.err("stopTethering error: " + formatError(cause));
             }
         }
@@ -370,11 +433,11 @@ public final class TetheringController {
         invokeBooleanBuilderSetterIfPresent(builder, "setShouldShowEntitlementUi", false);
         if (tryExemptEntitlement) {
             invokeBooleanBuilderSetterIfPresent(builder, "setExemptFromEntitlementCheck", true);
-        }
-        try {
-            Method setScope = builder.getClass().getMethod("setConnectivityScope", int.class);
-            setScope.invoke(builder, CONNECTIVITY_SCOPE_GLOBAL);
-        } catch (Throwable ignored) {
+            try {
+                Method setScope = builder.getClass().getMethod("setConnectivityScope", int.class);
+                setScope.invoke(builder, CONNECTIVITY_SCOPE_GLOBAL);
+            } catch (Throwable ignored) {
+            }
         }
 
         Method buildMethod = builderClass.getMethod("build");
@@ -730,12 +793,110 @@ public final class TetheringController {
         return TestNetworkController.ActionResult.err("pm grant failed: " + pmRes.combinedSummary());
     }
 
-    private Object getTetheringManager() {
+    /**
+     * Rebases `mAttributionSource` (Android 12+) and `mOpPackageName` (Android 8-11) onto
+     * `com.android.shell` so AppOps / TetheringService see a caller package matching UID 2000
+     * instead of `"android"` from `ActivityThread.systemMain().getSystemContext()`.
+     */
+    static boolean rebaseContextAttribution(Object targetContext, String targetPackage) {
+        if (targetContext == null || targetPackage == null || targetPackage.isEmpty()) {
+            return false;
+        }
+        boolean updated = false;
+
+        Field attrField = findDeclaredFieldInHierarchy(targetContext.getClass(), "mAttributionSource");
+        if (attrField != null) {
+            try {
+                attrField.setAccessible(true);
+                Object current = attrField.get(targetContext);
+                if (current != null) {
+                    Method withPkg = current.getClass().getMethod("withPackageName", String.class);
+                    Object rebased = withPkg.invoke(current, targetPackage);
+                    if (rebased != null) {
+                        attrField.set(targetContext, rebased);
+                        updated = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        Field opPkgField = findDeclaredFieldInHierarchy(targetContext.getClass(), "mOpPackageName");
+        if (opPkgField != null) {
+            try {
+                opPkgField.setAccessible(true);
+                opPkgField.set(targetContext, targetPackage);
+                updated = true;
+            } catch (Throwable ignored) {
+            }
+        }
+
+        return updated;
+    }
+
+    private static Field findDeclaredFieldInHierarchy(Class<?> clazz, String fieldName) {
+        Class<?> current = clazz;
+        while (current != null && current != Object.class) {
+            try {
+                return current.getDeclaredField(fieldName);
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private Context getShellAttributedContext() {
         if (systemContext == null) {
             return null;
         }
+        Context cached = shellContext;
+        if (cached != null) {
+            return cached;
+        }
+
+        String callerPkg = resolveCallerPackage();
+        if (!"com.android.shell".equals(callerPkg)) {
+            shellContext = systemContext;
+            return systemContext;
+        }
+
+        Context rebased = null;
         try {
-            Object byName = systemContext.getSystemService("tethering");
+            rebased = systemContext.createPackageContext(callerPkg, Context.CONTEXT_IGNORE_SECURITY);
+        } catch (Throwable ignored) {
+        }
+        if (rebased == null) {
+            try {
+                rebased = systemContext.createPackageContext(callerPkg, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (rebased == null) {
+            rebased = systemContext;
+        }
+        rebaseContextAttribution(rebased, callerPkg);
+        shellContext = rebased;
+        return rebased;
+    }
+
+    private Object getTetheringManager() {
+        Context ctx = getShellAttributedContext();
+        if (ctx != null) {
+            Object tm = fetchTetheringManagerFromContext(ctx);
+            if (tm != null) {
+                return tm;
+            }
+        }
+        return fetchTetheringManagerFromContext(systemContext);
+    }
+
+    private static Object fetchTetheringManagerFromContext(Context ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        try {
+            Object byName = ctx.getSystemService("tethering");
             if (byName != null) {
                 return byName;
             }
@@ -743,9 +904,71 @@ public final class TetheringController {
         }
         try {
             Class<?> tmClass = Class.forName("android.net.TetheringManager");
-            return systemContext.getSystemService(tmClass);
+            return ctx.getSystemService(tmClass);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private TestNetworkController.ActionResult startViaWifiManagerSoftAp() {
+        try {
+            Context ctx = getShellAttributedContext();
+            if (ctx == null) {
+                return TestNetworkController.ActionResult.err("Context unavailable for WifiManager");
+            }
+            Object wm = ctx.getSystemService("wifi");
+            if (wm == null && systemContext != null && systemContext != ctx) {
+                wm = systemContext.getSystemService("wifi");
+            }
+            if (wm == null) {
+                return TestNetworkController.ActionResult.err("WifiManager service unavailable");
+            }
+            for (Method m : ProbeRunner.getAllMethods(wm.getClass())) {
+                if ("startTetheredHotspot".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                    m.setAccessible(true);
+                    Object result = m.invoke(wm, new Object[]{null});
+                    if (Boolean.TRUE.equals(result)) {
+                        return TestNetworkController.ActionResult.ok("ok (WifiManager.startTetheredHotspot)");
+                    }
+                    return TestNetworkController.ActionResult.err(
+                            "WifiManager.startTetheredHotspot returned " + result
+                    );
+                }
+            }
+            return TestNetworkController.ActionResult.err("WifiManager.startTetheredHotspot method not found");
+        } catch (Throwable t) {
+            Throwable cause = TestNetworkController.unwrapThrowable(t);
+            return TestNetworkController.ActionResult.err(formatError(cause));
+        }
+    }
+
+    private TestNetworkController.ActionResult stopViaWifiManagerSoftAp() {
+        try {
+            Context ctx = getShellAttributedContext();
+            if (ctx == null) {
+                return TestNetworkController.ActionResult.err("Context unavailable for WifiManager");
+            }
+            Object wm = ctx.getSystemService("wifi");
+            if (wm == null && systemContext != null && systemContext != ctx) {
+                wm = systemContext.getSystemService("wifi");
+            }
+            if (wm == null) {
+                return TestNetworkController.ActionResult.err("WifiManager service unavailable");
+            }
+            for (Method m : ProbeRunner.getAllMethods(wm.getClass())) {
+                if ("stopSoftAp".equals(m.getName()) && m.getParameterTypes().length == 0) {
+                    m.setAccessible(true);
+                    Object result = m.invoke(wm);
+                    if (Boolean.TRUE.equals(result)) {
+                        return TestNetworkController.ActionResult.ok("ok");
+                    }
+                    return TestNetworkController.ActionResult.err("WifiManager.stopSoftAp returned " + result);
+                }
+            }
+            return TestNetworkController.ActionResult.err("WifiManager.stopSoftAp method not found");
+        } catch (Throwable t) {
+            Throwable cause = TestNetworkController.unwrapThrowable(t);
+            return TestNetworkController.ActionResult.err(formatError(cause));
         }
     }
 

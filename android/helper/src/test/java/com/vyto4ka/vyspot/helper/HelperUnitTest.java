@@ -27,6 +27,7 @@ public final class HelperUnitTest {
         testValidIfaceNameAndSupportedTetherTypes();
         testShellExecRunAndCapture();
         testTetheringMethodOverloadResolution();
+        testShellContextAttributionAndRetryPolicy();
 
         System.out.println("HelperUnitTest: ALL " + passedTests + " test suites passed.");
     }
@@ -437,6 +438,63 @@ public final class HelperUnitTest {
         );
         assert stopMethod != null : "Expected stopTethering(Request, Executor, Callback) to be found";
         assert stopMethod.getParameterTypes()[0] == FakeTetheringRequest.class;
+
+        passedTests++;
+    }
+
+    @SuppressWarnings("unused")
+    private static final class FakeAttributionSource {
+        final String packageName;
+
+        FakeAttributionSource(String packageName) {
+            this.packageName = packageName;
+        }
+
+        public FakeAttributionSource withPackageName(String pkg) {
+            return new FakeAttributionSource(pkg);
+        }
+    }
+
+    @SuppressWarnings("unused")
+    private static class FakeBaseContextImpl {
+        private FakeAttributionSource mAttributionSource = new FakeAttributionSource("android");
+        private String mOpPackageName = "android";
+
+        String attributionPkg() {
+            return mAttributionSource.packageName;
+        }
+
+        String opPkg() {
+            return mOpPackageName;
+        }
+    }
+
+    private static final class FakeSubContextImpl extends FakeBaseContextImpl {
+    }
+
+    private static void testShellContextAttributionAndRetryPolicy() {
+        FakeSubContextImpl fakeCtx = new FakeSubContextImpl();
+        boolean changed = TetheringController.rebaseContextAttribution(fakeCtx, "com.android.shell");
+        assert changed : "Expected rebaseContextAttribution to update fields";
+        assert "com.android.shell".equals(fakeCtx.attributionPkg())
+                : "Expected mAttributionSource.packageName=com.android.shell, got " + fakeCtx.attributionPkg();
+        assert "com.android.shell".equals(fakeCtx.opPkg())
+                : "Expected mOpPackageName=com.android.shell, got " + fakeCtx.opPkg();
+        assert !TetheringController.rebaseContextAttribution(null, "com.android.shell");
+        assert !TetheringController.rebaseContextAttribution(fakeCtx, "");
+
+        assert TetheringController.shouldRetryWithoutEntitlement(
+                TestNetworkController.ActionResult.err("onTetheringFailed: code=14 (NO_CHANGE_TETHERING_PERMISSION)")
+        );
+        assert TetheringController.shouldRetryWithoutEntitlement(
+                TestNetworkController.ActionResult.err("startTethering error: SecurityException: denied")
+        );
+        assert !TetheringController.shouldRetryWithoutEntitlement(
+                TestNetworkController.ActionResult.ok("ok")
+        );
+        assert !TetheringController.shouldRetryWithoutEntitlement(
+                TestNetworkController.ActionResult.err("startTethering timed out after 6s (type=0)")
+        );
 
         passedTests++;
     }

@@ -10,15 +10,18 @@ import android.os.IBinder;
 import android.os.Process;
 import android.os.ResultReceiver;
 
+import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -40,6 +43,11 @@ public final class TetheringController {
     public static final String PERMISSION_WRITE_SECURE_SETTINGS = "android.permission.WRITE_SECURE_SETTINGS";
 
     private static final long TETHERING_CALLBACK_TIMEOUT_SECONDS = 6L;
+    private static final long DOWNSTREAM_STOP_WAIT_MS = 3_500L;
+    private static final long DOWNSTREAM_STOP_SETTLE_MS = 400L;
+    private static final long UPSTREAM_VERIFY_TIMEOUT_MS = 8_000L;
+    private static final long UPSTREAM_RETRY_VERIFY_TIMEOUT_MS = 6_000L;
+    private static final long DUMPSYS_POLL_INTERVAL_MS = 350L;
     private static final int CONNECTIVITY_SCOPE_GLOBAL = 1;
 
     private static final Pattern PACKAGE_NAME_PATTERN = Pattern.compile(
@@ -61,6 +69,22 @@ public final class TetheringController {
     private static final Pattern UID_PACKAGE_MAP_PATTERN = Pattern.compile(
             "package:([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*)+)\\s+uid:(\\d+)"
     );
+
+    private static final Pattern TETHERED_STATE_PATTERN = Pattern.compile(
+            "^\\s*([a-zA-Z0-9_.-]+)\\s+-\\s+TetheredState\\s+-"
+    );
+
+    private static final Pattern UPSTREAM_IFACE_PATTERN = Pattern.compile(
+            "\\b(testtun\\d+|wlan\\d+|rmnet[a-z_]*\\d*|ccmni\\d*|eth\\d+|ap\\d+|swlan\\d+|tun\\d+)\\b"
+    );
+
+    private static final String[] UPSTREAM_LINE_PREFIXES = {
+            "current upstream interface(s):",
+            "current upstream:",
+            "selected upstream:",
+            "upstream network:",
+            "mcurrentupstream"
+    };
 
     private final Context systemContext;
     private volatile Context shellContext;
@@ -91,6 +115,20 @@ public final class TetheringController {
             return TestNetworkController.ActionResult.err("TetheringManager service unavailable");
         }
 
+        if (prefer) {
+            // Clear any stale preferTestNetworks=true flag before setting true so AOSP Tethering
+            // does not treat it as a no-op and properly re-evaluates TRANSPORT_TEST upstreams.
+            invokePreferTestNetworksRaw(tm, false);
+        }
+
+        TestNetworkController.ActionResult res = invokePreferTestNetworksRaw(tm, prefer);
+        if (res.ok) {
+            preferTestActive = prefer;
+        }
+        return res;
+    }
+
+    private TestNetworkController.ActionResult invokePreferTestNetworksRaw(Object tm, boolean prefer) {
         // 1. Direct method on TetheringManager instance (Android 12L/13+ & Mainline Tethering APEX).
         for (Method m : ProbeRunner.getAllMethods(tm.getClass())) {
             if ("setPreferTestNetworks".equals(m.getName())
@@ -99,7 +137,6 @@ public final class TetheringController {
                 try {
                     m.setAccessible(true);
                     m.invoke(tm, prefer);
-                    preferTestActive = prefer;
                     return TestNetworkController.ActionResult.ok("ok");
                 } catch (Throwable t) {
                     Throwable cause = TestNetworkController.unwrapThrowable(t);
@@ -114,7 +151,6 @@ public final class TetheringController {
         try {
             Object connector = extractInternalConnector(tm);
             if (connector != null && invokeConnectorPreferTestNetworks(connector, prefer)) {
-                preferTestActive = prefer;
                 return TestNetworkController.ActionResult.ok("ok");
             }
         } catch (Throwable t) {
@@ -147,11 +183,90 @@ public final class TetheringController {
                 || res.message.contains("code=14");
     }
 
+    static boolean isDuplicateTetheringRequest(TestNetworkController.ActionResult res) {
+        if (res == null || res.ok || res.message == null) {
+            return false;
+        }
+        return res.message.contains("DUPLICATE_REQUEST") || res.message.contains("code=18");
+    }
+
     public synchronized TestNetworkController.ActionResult startTethering(int type) {
+        return startTethering(type, null);
+    }
+
+    public synchronized TestNetworkController.ActionResult startTethering(
+            int type,
+            String expectedUpstreamIface
+    ) {
         if (!isSupportedTetherType(type)) {
             return TestNetworkController.ActionResult.err("Unsupported tethering type: " + type);
         }
 
+        boolean verifyTestUpstream = preferTestActive
+                && expectedUpstreamIface != null
+                && !expectedUpstreamIface.isEmpty();
+
+        // If this downstream is already tethered (e.g. hotspot already running on cellular rmnet_data),
+        // stop it first so AOSP Tethering re-runs upstream selection onto testtunN.
+        if (verifyTestUpstream) {
+            String preDump = readTetheringDump();
+            if (hasActiveDownstreamForType(parseTetheredInterfaces(preDump), type)) {
+                stopDownstreamAndWait(type);
+            }
+        }
+
+        TestNetworkController.ActionResult startRes = startTetheringOnce(type);
+        if (isDuplicateTetheringRequest(startRes)) {
+            stopDownstreamAndWait(type);
+            startRes = startTetheringOnce(type);
+        }
+        if (!startRes.ok) {
+            return startRes;
+        }
+
+        if (!verifyTestUpstream) {
+            return startRes;
+        }
+
+        UpstreamCheckResult check = awaitExpectedUpstream(expectedUpstreamIface, type, UPSTREAM_VERIFY_TIMEOUT_MS);
+        if (check.verified) {
+            return TestNetworkController.ActionResult.ok("ok (upstream=" + expectedUpstreamIface + ")");
+        }
+
+        // If tethering kept an old upstream (e.g. rmnet_data3) or hasn't bound to testtunN yet,
+        // perform one clean restart cycle with preferTestNetworks refreshed.
+        if (type == HelperProtocol.TETHERING_WIFI || !check.liveUpstreams.isEmpty()) {
+            stopDownstreamAndWait(type);
+            setPreferTestNetworks(true);
+            TestNetworkController.ActionResult retryStart = startTetheringOnce(type);
+            if (!retryStart.ok) {
+                return retryStart;
+            }
+            check = awaitExpectedUpstream(expectedUpstreamIface, type, UPSTREAM_RETRY_VERIFY_TIMEOUT_MS);
+            if (check.verified) {
+                return TestNetworkController.ActionResult.ok("ok (upstream=" + expectedUpstreamIface + ", restarted)");
+            }
+        }
+
+        // For wired channels (USB/Ethernet) with no cable/link yet, allow startup to continue
+        // as long as no non-test upstream is actively selected.
+        if (type != HelperProtocol.TETHERING_WIFI
+                && check.liveUpstreams.isEmpty()
+                && !hasActiveDownstreamForType(check.tetheredIfaces, type)) {
+            return TestNetworkController.ActionResult.ok("ok (awaiting downstream link)");
+        }
+
+        // Refuse to leave tethering running on a raw non-test upstream (would leak traffic outside VPN).
+        stopDownstreamAndWait(type);
+        activeSessionTypes.remove(type);
+        return TestNetworkController.ActionResult.err(
+                "Upstream did not switch to " + expectedUpstreamIface
+                        + " (tethering reports: " + check.liveUpstreams
+                        + ", tethered: " + check.tetheredIfaces + ")"
+        );
+    }
+
+    private TestNetworkController.ActionResult startTetheringOnce(int type) {
         Object tm = getTetheringManager();
         if (tm != null) {
             TestNetworkController.ActionResult res = startViaTetheringManager(tm, type, true);
@@ -196,6 +311,211 @@ public final class TetheringController {
         return legacyRes;
     }
 
+    private void stopDownstreamAndWait(int type) {
+        stopSingleTetheringType(type);
+        if (waitUntilDownstreamInactive(type, 1_800L)) {
+            sleepQuietly(DOWNSTREAM_STOP_SETTLE_MS);
+            return;
+        }
+        if (type == HelperProtocol.TETHERING_WIFI) {
+            // TetheringManager.stopTethering(int) is fire-and-forget void and can be ignored on OEM ROMs;
+            // explicitly stop SoftAP via WifiManager as well.
+            stopViaWifiManagerSoftAp();
+            waitUntilDownstreamInactive(type, DOWNSTREAM_STOP_WAIT_MS);
+            sleepQuietly(DOWNSTREAM_STOP_SETTLE_MS);
+        }
+    }
+
+    private boolean waitUntilDownstreamInactive(int type, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(300L, timeoutMs);
+        while (System.currentTimeMillis() < deadline) {
+            String dump = readTetheringDump();
+            if (!dump.isEmpty() && !hasActiveDownstreamForType(parseTetheredInterfaces(dump), type)) {
+                return true;
+            }
+            sleepQuietly(DUMPSYS_POLL_INTERVAL_MS);
+        }
+        String finalDump = readTetheringDump();
+        return !finalDump.isEmpty() && !hasActiveDownstreamForType(parseTetheredInterfaces(finalDump), type);
+    }
+
+    private static final class UpstreamCheckResult {
+        final boolean verified;
+        final List<String> liveUpstreams;
+        final List<String> tetheredIfaces;
+
+        UpstreamCheckResult(boolean verified, List<String> liveUpstreams, List<String> tetheredIfaces) {
+            this.verified = verified;
+            this.liveUpstreams = liveUpstreams;
+            this.tetheredIfaces = tetheredIfaces;
+        }
+    }
+
+    private UpstreamCheckResult awaitExpectedUpstream(String expectedIface, int type, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(1_000L, timeoutMs);
+        List<String> lastUpstreams = Collections.emptyList();
+        List<String> lastTethered = Collections.emptyList();
+
+        while (System.currentTimeMillis() < deadline) {
+            String dump = readTetheringDump();
+            if (!dump.isEmpty()) {
+                lastTethered = parseTetheredInterfaces(dump);
+                List<String> parsedUpstreams = parseUpstreamInterfaces(dump);
+                lastUpstreams = filterLiveInterfaces(parsedUpstreams, expectedIface);
+                if (isUpstreamExclusiveTo(lastUpstreams, expectedIface)) {
+                    return new UpstreamCheckResult(true, lastUpstreams, lastTethered);
+                }
+            }
+            sleepQuietly(DUMPSYS_POLL_INTERVAL_MS);
+        }
+        return new UpstreamCheckResult(false, lastUpstreams, lastTethered);
+    }
+
+    private static List<String> filterLiveInterfaces(List<String> ifaces, String ownedIface) {
+        if (ifaces == null || ifaces.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> live = new ArrayList<>(ifaces.size());
+        for (String iface : ifaces) {
+            if (iface.equals(ownedIface) || interfaceExistsInSysfs(iface)) {
+                live.add(iface);
+            }
+        }
+        return live;
+    }
+
+    private static boolean interfaceExistsInSysfs(String iface) {
+        try {
+            File netDir = new File("/sys/class/net");
+            if (!netDir.isDirectory()) {
+                return true;
+            }
+            return new File(netDir, iface).exists();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static String readTetheringDump() {
+        ShellExec.ExecResult res = ShellExec.run(3000, "dumpsys", "tethering");
+        return res.stdout != null ? res.stdout : "";
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    static List<String> parseUpstreamInterfaces(String dumpsys) {
+        if (dumpsys == null || dumpsys.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> primary = new LinkedHashSet<>();
+        Set<String> fallback = new LinkedHashSet<>();
+        boolean sawPrimaryLine = false;
+
+        String[] lines = dumpsys.split("\\r?\\n");
+        for (String raw : lines) {
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String lower = trimmed.toLowerCase(Locale.US);
+            if (lower.startsWith("current upstream interface(s):")) {
+                sawPrimaryLine = true;
+                Matcher m = UPSTREAM_IFACE_PATTERN.matcher(trimmed);
+                while (m.find()) {
+                    primary.add(m.group(1));
+                }
+                continue;
+            }
+            boolean matchesFallback = false;
+            for (int i = 1; i < UPSTREAM_LINE_PREFIXES.length; i++) {
+                if (lower.startsWith(UPSTREAM_LINE_PREFIXES[i])) {
+                    matchesFallback = true;
+                    break;
+                }
+            }
+            if (!matchesFallback) {
+                continue;
+            }
+            Matcher m = UPSTREAM_IFACE_PATTERN.matcher(trimmed);
+            while (m.find()) {
+                fallback.add(m.group(1));
+            }
+        }
+        return new ArrayList<>(sawPrimaryLine ? primary : fallback);
+    }
+
+    static List<String> parseTetheredInterfaces(String dumpsys) {
+        if (dumpsys == null || dumpsys.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> found = new LinkedHashSet<>();
+        String[] lines = dumpsys.split("\\r?\\n");
+        for (String line : lines) {
+            Matcher m = TETHERED_STATE_PATTERN.matcher(line);
+            if (m.find()) {
+                found.add(m.group(1));
+            }
+        }
+        return new ArrayList<>(found);
+    }
+
+    static boolean hasActiveDownstreamForType(List<String> tetheredIfaces, int type) {
+        if (tetheredIfaces == null || tetheredIfaces.isEmpty()) {
+            return false;
+        }
+        for (String iface : tetheredIfaces) {
+            if (iface == null) {
+                continue;
+            }
+            String lower = iface.toLowerCase(Locale.US);
+            switch (type) {
+                case HelperProtocol.TETHERING_WIFI:
+                    if (lower.startsWith("wlan")
+                            || lower.startsWith("swlan")
+                            || lower.startsWith("softap")
+                            || lower.startsWith("ap")
+                            || lower.startsWith("sap")) {
+                        return true;
+                    }
+                    break;
+                case HelperProtocol.TETHERING_USB:
+                    if (lower.startsWith("rndis")
+                            || lower.startsWith("usb")
+                            || lower.startsWith("ncm")) {
+                        return true;
+                    }
+                    break;
+                case HelperProtocol.TETHERING_ETHERNET:
+                    if (lower.startsWith("eth") || lower.startsWith("en")) {
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    static boolean isUpstreamExclusiveTo(List<String> observedUpstreams, String expectedIface) {
+        if (observedUpstreams == null || observedUpstreams.isEmpty()
+                || expectedIface == null || expectedIface.isEmpty()) {
+            return false;
+        }
+        for (String iface : observedUpstreams) {
+            if (!expectedIface.equals(iface)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public synchronized TestNetworkController.ActionResult stopTethering(int type) {
         if (type == HelperProtocol.TETHERING_STOP_ALL) {
             if (activeSessionTypes.isEmpty()) {
@@ -205,6 +525,12 @@ public final class TetheringController {
             List<String> errors = new ArrayList<>();
             for (int activeType : toStop) {
                 TestNetworkController.ActionResult res = stopSingleTetheringType(activeType);
+                if (activeType == HelperProtocol.TETHERING_WIFI) {
+                    String dump = readTetheringDump();
+                    if (hasActiveDownstreamForType(parseTetheredInterfaces(dump), activeType)) {
+                        stopViaWifiManagerSoftAp();
+                    }
+                }
                 if (res.ok) {
                     activeSessionTypes.remove(activeType);
                 } else {
@@ -222,6 +548,12 @@ public final class TetheringController {
         }
 
         TestNetworkController.ActionResult res = stopSingleTetheringType(type);
+        if (type == HelperProtocol.TETHERING_WIFI) {
+            String dump = readTetheringDump();
+            if (hasActiveDownstreamForType(parseTetheredInterfaces(dump), type)) {
+                stopViaWifiManagerSoftAp();
+            }
+        }
         if (res.ok) {
             activeSessionTypes.remove(type);
         }
@@ -302,10 +634,6 @@ public final class TetheringController {
                 return TestNetworkController.ActionResult.ok("ok");
             }
             int code = errorCode.get();
-            // TETHER_ERROR_DUPLICATE_REQUEST (18) means tethering of this type is already running.
-            if (code == 18) {
-                return TestNetworkController.ActionResult.ok("ok");
-            }
             return TestNetworkController.ActionResult.err(
                     "onTetheringFailed: code=" + code + " (" + describeTetherError(code) + ")"
             );
@@ -846,6 +1174,41 @@ public final class TetheringController {
         return null;
     }
 
+    static Context createShellAttributedContext(Context baseContext) {
+        if (baseContext == null) {
+            return null;
+        }
+        String callerPkg = resolveCallerPackage();
+        if (!"com.android.shell".equals(callerPkg)) {
+            return baseContext;
+        }
+
+        Context rebased = null;
+        try {
+            if (callerPkg.equals(baseContext.getPackageName())) {
+                rebased = baseContext;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (rebased == null) {
+            try {
+                rebased = baseContext.createPackageContext(callerPkg, Context.CONTEXT_IGNORE_SECURITY);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (rebased == null) {
+            try {
+                rebased = baseContext.createPackageContext(callerPkg, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (rebased == null) {
+            rebased = baseContext;
+        }
+        rebaseContextAttribution(rebased, callerPkg);
+        return rebased;
+    }
+
     private Context getShellAttributedContext() {
         if (systemContext == null) {
             return null;
@@ -854,30 +1217,9 @@ public final class TetheringController {
         if (cached != null) {
             return cached;
         }
-
-        String callerPkg = resolveCallerPackage();
-        if (!"com.android.shell".equals(callerPkg)) {
-            shellContext = systemContext;
-            return systemContext;
-        }
-
-        Context rebased = null;
-        try {
-            rebased = systemContext.createPackageContext(callerPkg, Context.CONTEXT_IGNORE_SECURITY);
-        } catch (Throwable ignored) {
-        }
-        if (rebased == null) {
-            try {
-                rebased = systemContext.createPackageContext(callerPkg, 0);
-            } catch (Throwable ignored) {
-            }
-        }
-        if (rebased == null) {
-            rebased = systemContext;
-        }
-        rebaseContextAttribution(rebased, callerPkg);
-        shellContext = rebased;
-        return rebased;
+        Context rebased = createShellAttributedContext(systemContext);
+        shellContext = rebased != null ? rebased : systemContext;
+        return shellContext;
     }
 
     private Object getTetheringManager() {

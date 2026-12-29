@@ -44,9 +44,10 @@ public final class VyspotHelperBinder extends Binder {
         this.expectedAppUid = expectedAppUid;
         this.expectedToken = expectedToken;
         this.appPackage = appPackage;
-        this.systemContext = systemContext;
-        this.testNetworkController = new TestNetworkController(systemContext);
-        this.tetheringController = new TetheringController(systemContext);
+        Context effectiveContext = TetheringController.createShellAttributedContext(systemContext);
+        this.systemContext = effectiveContext != null ? effectiveContext : systemContext;
+        this.testNetworkController = new TestNetworkController(this.systemContext);
+        this.tetheringController = new TetheringController(this.systemContext);
         attachInterface(null, HelperProtocol.DESCRIPTOR);
     }
 
@@ -63,10 +64,14 @@ public final class VyspotHelperBinder extends Binder {
     }
 
     /**
-     * Idempotent emergency/shutdown rollback of `setPreferTestNetworks(false)` and `teardownTestNetwork()`.
+     * Idempotent emergency/shutdown rollback of tethering, `setPreferTestNetworks(false)`, and `teardownTestNetwork()`.
      */
     public synchronized void cleanupAll() {
         cleanedUp.set(true);
+        try {
+            tetheringController.stopTethering(HelperProtocol.TETHERING_STOP_ALL);
+        } catch (Throwable ignored) {
+        }
         try {
             tetheringController.resetPreferTestNetworksSafe();
         } catch (Throwable ignored) {
@@ -162,7 +167,8 @@ public final class VyspotHelperBinder extends Binder {
 
             case HelperProtocol.CODE_START_TETHERING: {
                 int type = data.readInt();
-                TestNetworkController.ActionResult res = tetheringController.startTethering(type);
+                String expectedUpstream = testNetworkController.getActiveIfaceName();
+                TestNetworkController.ActionResult res = tetheringController.startTethering(type, expectedUpstream);
                 reply.writeNoException();
                 reply.writeInt(res.ok ? 1 : 0);
                 reply.writeString(res.message);

@@ -28,6 +28,7 @@ public final class HelperUnitTest {
         testShellExecRunAndCapture();
         testTetheringMethodOverloadResolution();
         testShellContextAttributionAndRetryPolicy();
+        testTetheringUpstreamAndDownstreamParsing();
 
         System.out.println("HelperUnitTest: ALL " + passedTests + " test suites passed.");
     }
@@ -495,6 +496,76 @@ public final class HelperUnitTest {
         assert !TetheringController.shouldRetryWithoutEntitlement(
                 TestNetworkController.ActionResult.err("startTethering timed out after 6s (type=0)")
         );
+        assert TetheringController.isDuplicateTetheringRequest(
+                TestNetworkController.ActionResult.err("onTetheringFailed: code=18 (DUPLICATE_REQUEST)")
+        );
+        assert !TetheringController.isDuplicateTetheringRequest(
+                TestNetworkController.ActionResult.err("onTetheringFailed: code=14 (NO_CHANGE_TETHERING_PERMISSION)")
+        );
+
+        passedTests++;
+    }
+
+    private static void testTetheringUpstreamAndDownstreamParsing() {
+        // Real OPPO Find X9 Ultra (ColorOS 17 / Android 17) dumpsys tethering excerpt with raw cellular upstream.
+        String oppoCellularDump = String.join("\n",
+                "Tethering:",
+                "  Tether state:",
+                "    wlan2 - TetheredState - lastError = 0",
+                "    Upstream wanted: true",
+                "    Current upstream interface(s): [rmnet_data3]",
+                "  Hardware offload:",
+                "    Current upstream: null",
+                "    ForwardedStats:",
+                "      testtun10: rx:0 tx:0"
+        );
+        List<String> upstreams1 = TetheringController.parseUpstreamInterfaces(oppoCellularDump);
+        assert upstreams1.size() == 1 && "rmnet_data3".equals(upstreams1.get(0))
+                : "Expected [rmnet_data3], got " + upstreams1;
+        assert !TetheringController.isUpstreamExclusiveTo(upstreams1, "testtun10");
+
+        List<String> tethered1 = TetheringController.parseTetheredInterfaces(oppoCellularDump);
+        assert tethered1.size() == 1 && "wlan2".equals(tethered1.get(0))
+                : "Expected [wlan2], got " + tethered1;
+        assert TetheringController.hasActiveDownstreamForType(tethered1, HelperProtocol.TETHERING_WIFI);
+        assert !TetheringController.hasActiveDownstreamForType(tethered1, HelperProtocol.TETHERING_USB);
+        assert !TetheringController.hasActiveDownstreamForType(tethered1, HelperProtocol.TETHERING_ETHERNET);
+
+        // Verified testtun10 upstream with Wi-Fi + USB tethered and a stale Hardware offload line.
+        String verifiedTestDump = String.join("\n",
+                "  Tether state:",
+                "    wlan2 - TetheredState - lastError = 0",
+                "    rndis0 - TetheredState - lastError = 0",
+                "    Upstream wanted: true",
+                "    Current upstream interface(s): [testtun10]",
+                "  Hardware offload:",
+                "    Current upstream: rmnet_data3"
+        );
+        List<String> upstreams2 = TetheringController.parseUpstreamInterfaces(verifiedTestDump);
+        assert upstreams2.size() == 1 && "testtun10".equals(upstreams2.get(0))
+                : "Expected [testtun10], got " + upstreams2;
+        assert TetheringController.isUpstreamExclusiveTo(upstreams2, "testtun10");
+        assert !TetheringController.isUpstreamExclusiveTo(upstreams2, "testtun11");
+
+        List<String> tethered2 = TetheringController.parseTetheredInterfaces(verifiedTestDump);
+        assert tethered2.size() == 2;
+        assert TetheringController.hasActiveDownstreamForType(tethered2, HelperProtocol.TETHERING_WIFI);
+        assert TetheringController.hasActiveDownstreamForType(tethered2, HelperProtocol.TETHERING_USB);
+
+        // Mixed upstream (leak risk) must fail exclusivity check.
+        String mixedDump = "    Current upstream interface(s): [testtun10, rmnet_data3]\n";
+        List<String> upstreamsMixed = TetheringController.parseUpstreamInterfaces(mixedDump);
+        assert upstreamsMixed.size() == 2;
+        assert !TetheringController.isUpstreamExclusiveTo(upstreamsMixed, "testtun10");
+
+        // Empty / null handling.
+        assert TetheringController.parseUpstreamInterfaces("").isEmpty();
+        assert TetheringController.parseUpstreamInterfaces(null).isEmpty();
+        assert TetheringController.parseTetheredInterfaces("").isEmpty();
+        assert !TetheringController.isUpstreamExclusiveTo(List.of(), "testtun10");
+        assert TestNetworkController.resolveTransportTest() == 7;
+        assert "192.0.2.2".equals(TestNetworkController.TUN_IPV4_ADDRESS);
+        assert TestNetworkController.TUN_IPV4_PREFIX == 24;
 
         passedTests++;
     }

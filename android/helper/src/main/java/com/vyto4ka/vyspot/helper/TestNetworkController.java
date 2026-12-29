@@ -22,12 +22,8 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -35,15 +31,20 @@ import java.util.regex.Pattern;
  */
 public final class TestNetworkController {
 
-    public static final String TUN_IPV4_ADDRESS = "192.0.2.1";
-    public static final int TUN_IPV4_PREFIX = 30;
-    public static final String TUN_IPV6_ADDRESS = "2001:db8:1::1";
+    public static final String TUN_IPV4_ADDRESS = "192.0.2.2";
+    public static final int TUN_IPV4_PREFIX = 24;
+    public static final String TUN_IPV6_ADDRESS = "2001:db8::2";
     public static final int TUN_IPV6_PREFIX = 64;
+
+    public static final String TUN_DNS_IPV4 = "8.8.8.8";
+    public static final String TUN_DNS_IPV6 = "2001:4860:4860::8888";
 
     public static final int MIN_MTU = 1280;
     public static final int MAX_MTU = 1500;
 
-    private static final int TRANSPORT_TEST = 7;
+    private static final int TRANSPORT_TEST_FALLBACK = 7;
+    private static final long NETWORK_AVAILABILITY_TIMEOUT_MS = 8_000L;
+    private static final long NETWORK_POLL_INTERVAL_MS = 100L;
     private static final Pattern IFACE_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_.-]{1,32}$");
 
     public static final class TunSetupResult {
@@ -87,9 +88,10 @@ public final class TestNetworkController {
     }
 
     private final Context systemContext;
-    private final Binder fallbackLifecycleBinder = new Binder();
+    private volatile Context shellContext;
 
     private Object activeTestNetworkManager;
+    private IBinder activeLifecycleBinder;
     private String activeIfaceName;
     private Network activeNetwork;
     private int activeNetId = -1;
@@ -97,6 +99,10 @@ public final class TestNetworkController {
 
     public TestNetworkController(Context systemContext) {
         this.systemContext = systemContext;
+    }
+
+    public synchronized String getActiveIfaceName() {
+        return activeIfaceName != null ? activeIfaceName : "";
     }
 
     public static int clampMtu(int mtu) {
@@ -113,6 +119,14 @@ public final class TestNetworkController {
         return ifaceName != null && IFACE_NAME_PATTERN.matcher(ifaceName).matches();
     }
 
+    static int resolveTransportTest() {
+        try {
+            return NetworkCapabilities.class.getField("TRANSPORT_TEST").getInt(null);
+        } catch (Throwable ignored) {
+            return TRANSPORT_TEST_FALLBACK;
+        }
+    }
+
     public synchronized TunSetupResult setupTestTun(int requestedMtu, boolean ipv6, int appUid) {
         if (activeIfaceName != null || activeNetwork != null || activeNetworkCallback != null) {
             teardownTestNetwork();
@@ -120,7 +134,13 @@ public final class TestNetworkController {
 
         int clampedMtu = clampMtu(requestedMtu);
         ParcelFileDescriptor pfd = null;
+        ConnectivityManager cm = getConnectivityManager();
+        ConnectivityManager.NetworkCallback keepAliveCallback = null;
         try {
+            if (cm == null) {
+                return TunSetupResult.failure("Unable to obtain ConnectivityManager");
+            }
+
             Object tnm = obtainTestNetworkManager();
             if (tnm == null) {
                 return TunSetupResult.failure("Unable to obtain TestNetworkManager");
@@ -148,44 +168,42 @@ public final class TestNetworkController {
 
             applyInterfaceMtu(ifaceName, clampedMtu);
 
-            ConnectivityManager cm = getConnectivityManager();
-            CountDownLatch netAvailableLatch = new CountDownLatch(1);
-            AtomicReference<Network> capturedNetwork = new AtomicReference<>();
-            ConnectivityManager.NetworkCallback callback = registerTestNetworkRequest(
-                    cm, ifaceName, capturedNetwork, netAvailableLatch
-            );
+            // Track partial state early so teardownTestNetwork() cleans up if any subsequent step fails.
+            this.activeTestNetworkManager = tnm;
+            this.activeIfaceName = ifaceName;
 
-            IBinder primaryBinder = getSystemServiceBinder("connectivity");
-            try {
-                invokeSetupTestNetwork(
-                        tnm,
-                        ifaceName,
-                        addressList,
-                        clampedMtu,
-                        appUid,
-                        primaryBinder != null ? primaryBinder : fallbackLifecycleBinder
-                );
-            } catch (Throwable primaryErr) {
-                if (primaryBinder != null) {
-                    invokeSetupTestNetwork(tnm, ifaceName, addressList, clampedMtu, appUid, fallbackLifecycleBinder);
-                } else {
-                    throw primaryErr;
-                }
-            }
+            // Register TRANSPORT_TEST keep-alive on the shell-attributed ConnectivityManager BEFORE
+            // setupTestNetwork so ConnectivityService already has a matching request when the
+            // TestNetworkAgent comes up and never lingers/tears it down.
+            keepAliveCallback = requestTestNetworkKeepAlive(cm);
+            this.activeNetworkCallback = keepAliveCallback;
+
+            IBinder lifecycleBinder = new Binder();
+            this.activeLifecycleBinder = lifecycleBinder;
+
+            invokeSetupTestNetwork(tnm, ifaceName, ipv6, clampedMtu, appUid, lifecycleBinder);
 
             // Re-apply MTU after setupTestNetwork in case the NetworkAgent reset link MTU to 1500.
             applyInterfaceMtu(ifaceName, clampedMtu);
 
-            Network resolvedNet = waitForTestNetwork(cm, ifaceName, capturedNetwork, netAvailableLatch);
-
-            this.activeTestNetworkManager = tnm;
-            this.activeIfaceName = ifaceName;
+            Network resolvedNet = waitForTestNetwork(cm, ifaceName, NETWORK_AVAILABILITY_TIMEOUT_MS);
+            if (resolvedNet == null) {
+                throw new IllegalStateException(
+                        "Test network '" + ifaceName + "' did not appear in ConnectivityManager within "
+                                + NETWORK_AVAILABILITY_TIMEOUT_MS + "ms"
+                );
+            }
             this.activeNetwork = resolvedNet;
             this.activeNetId = extractNetId(resolvedNet);
-            this.activeNetworkCallback = callback;
 
             return TunSetupResult.success(ifaceName, pfd);
         } catch (Throwable t) {
+            if (keepAliveCallback != null && cm != null && activeNetworkCallback == null) {
+                try {
+                    cm.unregisterNetworkCallback(keepAliveCallback);
+                } catch (Throwable ignored) {
+                }
+            }
             closeQuietly(pfd);
             teardownTestNetwork();
             Throwable cause = unwrapThrowable(t);
@@ -231,28 +249,37 @@ public final class TestNetworkController {
         }
 
         activeTestNetworkManager = null;
+        activeLifecycleBinder = null;
         activeIfaceName = null;
         activeNetwork = null;
         activeNetId = -1;
         return ActionResult.ok("ok");
     }
 
+    private Context getShellAttributedContext() {
+        if (systemContext == null) {
+            return null;
+        }
+        Context cached = shellContext;
+        if (cached != null) {
+            return cached;
+        }
+        Context rebased = TetheringController.createShellAttributedContext(systemContext);
+        shellContext = rebased != null ? rebased : systemContext;
+        return shellContext;
+    }
+
     private Object obtainTestNetworkManager() throws Exception {
         Class<?> tnmClass = Class.forName("android.net.TestNetworkManager");
-        if (systemContext != null) {
-            try {
-                Object byName = systemContext.getSystemService("test_network");
-                if (byName != null && tnmClass.isInstance(byName)) {
-                    return byName;
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                Object byClass = systemContext.getSystemService(tnmClass);
-                if (byClass != null) {
-                    return byClass;
-                }
-            } catch (Throwable ignored) {
+        Context preferred = getShellAttributedContext();
+        Object mgr = fetchTestNetworkManagerFromContext(preferred, tnmClass);
+        if (mgr != null) {
+            return mgr;
+        }
+        if (systemContext != null && systemContext != preferred) {
+            mgr = fetchTestNetworkManagerFromContext(systemContext, tnmClass);
+            if (mgr != null) {
+                return mgr;
             }
         }
 
@@ -261,9 +288,9 @@ public final class TestNetworkController {
             try {
                 Method startOrGet = cm.getClass().getDeclaredMethod("startOrGetTestNetworkManager");
                 startOrGet.setAccessible(true);
-                Object mgr = startOrGet.invoke(cm);
-                if (mgr != null) {
-                    return mgr;
+                Object cmMgr = startOrGet.invoke(cm);
+                if (cmMgr != null) {
+                    return cmMgr;
                 }
             } catch (Throwable ignored) {
             }
@@ -292,6 +319,27 @@ public final class TestNetworkController {
         return null;
     }
 
+    private static Object fetchTestNetworkManagerFromContext(Context ctx, Class<?> tnmClass) {
+        if (ctx == null) {
+            return null;
+        }
+        try {
+            Object byName = ctx.getSystemService("test_network");
+            if (byName != null && tnmClass.isInstance(byName)) {
+                return byName;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object byClass = ctx.getSystemService(tnmClass);
+            if (byClass != null) {
+                return byClass;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     private static List<LinkAddress> buildTunLinkAddresses(boolean ipv6) throws Exception {
         List<LinkAddress> list = new ArrayList<>(ipv6 ? 2 : 1);
         list.add(createLinkAddress(TUN_IPV4_ADDRESS, TUN_IPV4_PREFIX));
@@ -304,18 +352,21 @@ public final class TestNetworkController {
     private static LinkAddress createLinkAddress(String ip, int prefixLength) throws Exception {
         InetAddress inet = InetAddress.getByName(ip);
         try {
-            Constructor<LinkAddress> ctor = LinkAddress.class.getConstructor(InetAddress.class, int.class);
+            Constructor<LinkAddress> ctor = LinkAddress.class.getDeclaredConstructor(InetAddress.class, int.class);
+            ctor.setAccessible(true);
             return ctor.newInstance(inet, prefixLength);
         } catch (NoSuchMethodException ignored) {
         }
         try {
-            Constructor<LinkAddress> ctor = LinkAddress.class.getConstructor(String.class);
+            Constructor<LinkAddress> ctor = LinkAddress.class.getDeclaredConstructor(String.class);
+            ctor.setAccessible(true);
             return ctor.newInstance(ip + "/" + prefixLength);
         } catch (NoSuchMethodException ignored) {
         }
-        Constructor<LinkAddress> ctor = LinkAddress.class.getConstructor(
+        Constructor<LinkAddress> ctor = LinkAddress.class.getDeclaredConstructor(
                 InetAddress.class, int.class, int.class, int.class
         );
+        ctor.setAccessible(true);
         return ctor.newInstance(inet, prefixLength, 0, 0);
     }
 
@@ -377,55 +428,61 @@ public final class TestNetworkController {
         throw new NoSuchMethodException("No compatible TestNetworkManager.createTunInterface overload found");
     }
 
+    private static LinkProperties buildSetupLinkProperties(String ifaceName, boolean ipv6) {
+        LinkProperties lp = new LinkProperties();
+        lp.setInterfaceName(ifaceName);
+        // Advertise public DNS IP(s) that are NOT in Android Tethering's exempt prefixes
+        // (e.g. 172.19.0.0/30). Tethering forwards client DNS queries into testtunN, where
+        // vyspot's Rust DnsHijacker intercepts all *:53 traffic and forwards it to keqdroid's DNS.
+        addDnsServerReflective(lp, TUN_DNS_IPV4);
+        if (ipv6) {
+            addDnsServerReflective(lp, TUN_DNS_IPV6);
+        }
+        return lp;
+    }
+
+    private static void addDnsServerReflective(LinkProperties lp, String ipLiteral) {
+        try {
+            InetAddress addr = InetAddress.getByName(ipLiteral);
+            Method addDns = LinkProperties.class.getMethod("addDnsServer", InetAddress.class);
+            addDns.invoke(lp, addr);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void invokeSetupTestNetwork(
             Object tnm,
             String ifaceName,
-            List<LinkAddress> addresses,
+            boolean ipv6,
             int mtu,
             int appUid,
             IBinder binder
     ) throws Exception {
         List<Method> methods = ProbeRunner.getAllMethods(tnm.getClass());
+        LinkProperties lp = buildSetupLinkProperties(ifaceName, ipv6);
 
-        LinkProperties lp = new LinkProperties();
-        lp.setInterfaceName(ifaceName);
-        lp.setLinkAddresses(addresses);
-        try {
-            lp.setMtu(mtu);
-        } catch (Throwable ignored) {
-        }
-
-        int myUid = Process.myUid();
-        int[] adminUids = (appUid > 0 && appUid != myUid) ? new int[]{myUid, appUid} : new int[]{myUid};
-
-        // 1. Extended signature: setupTestNetwork(String, LinkProperties, boolean, int[], IBinder)
+        // 1. Prefer 3-arg LinkProperties signature (Android 12-17 / Mainline Connectivity):
+        //    setupTestNetwork(LinkProperties, boolean isMetered, IBinder)
+        //    Let TestNetworkService populate addresses/routes from the kernel TUN while carrying our DNS.
         for (Method m : methods) {
             if (!"setupTestNetwork".equals(m.getName())) {
                 continue;
             }
             Class<?>[] p = m.getParameterTypes();
-            if (p.length == 5
-                    && p[0] == String.class
-                    && LinkProperties.class.isAssignableFrom(p[1])
-                    && p[2] == boolean.class
-                    && p[3] == int[].class
-                    && IBinder.class.isAssignableFrom(p[4])) {
+            if (p.length == 3
+                    && LinkProperties.class.isAssignableFrom(p[0])
+                    && p[1] == boolean.class
+                    && IBinder.class.isAssignableFrom(p[2])) {
                 m.setAccessible(true);
                 try {
-                    m.invoke(tnm, ifaceName, lp, false, adminUids, binder);
+                    m.invoke(tnm, lp, true, binder);
                     return;
-                } catch (InvocationTargetException e) {
-                    // Retry with empty adminUids if ConnectivityService rejects mixed UIDs.
-                    try {
-                        m.invoke(tnm, ifaceName, lp, false, new int[0], binder);
-                        return;
-                    } catch (Throwable ignored) {
-                    }
+                } catch (Throwable ignored) {
                 }
             }
         }
 
-        // 2. Standard signature: setupTestNetwork(String, IBinder)
+        // 2. Standard 2-arg signature: setupTestNetwork(String, IBinder)
         for (Method m : methods) {
             if (!"setupTestNetwork".equals(m.getName())) {
                 continue;
@@ -440,19 +497,28 @@ public final class TestNetworkController {
             }
         }
 
-        // 3. LinkProperties signature: setupTestNetwork(LinkProperties, boolean, IBinder)
+        // 3. Fallback 5-arg signature: setupTestNetwork(String, LinkProperties, boolean, int[], IBinder)
+        int myUid = Process.myUid();
+        int[] adminUids = (appUid > 0 && appUid != myUid) ? new int[]{myUid, appUid} : new int[]{myUid};
         for (Method m : methods) {
             if (!"setupTestNetwork".equals(m.getName())) {
                 continue;
             }
             Class<?>[] p = m.getParameterTypes();
-            if (p.length == 3
-                    && LinkProperties.class.isAssignableFrom(p[0])
-                    && p[1] == boolean.class
-                    && IBinder.class.isAssignableFrom(p[2])) {
+            if (p.length == 5
+                    && p[0] == String.class
+                    && LinkProperties.class.isAssignableFrom(p[1])
+                    && p[2] == boolean.class
+                    && p[3] == int[].class
+                    && IBinder.class.isAssignableFrom(p[4])) {
                 m.setAccessible(true);
-                m.invoke(tnm, lp, false, binder);
-                return;
+                try {
+                    m.invoke(tnm, ifaceName, lp, true, new int[0], binder);
+                    return;
+                } catch (InvocationTargetException e) {
+                    m.invoke(tnm, ifaceName, lp, true, adminUids, binder);
+                    return;
+                }
             }
         }
 
@@ -515,41 +581,24 @@ public final class TestNetworkController {
         return false;
     }
 
-    private ConnectivityManager.NetworkCallback registerTestNetworkRequest(
-            ConnectivityManager cm,
-            final String expectedIface,
-            final AtomicReference<Network> capturedNetwork,
-            final CountDownLatch latch
-    ) {
-        if (cm == null) {
-            return null;
-        }
-        try {
-            NetworkRequest.Builder builder = new NetworkRequest.Builder();
-            clearBuilderCapabilitiesReflective(builder);
-            builder.addTransportType(TRANSPORT_TEST);
-            attachTestSpecifierIfAvailable(builder, expectedIface);
+    private static ConnectivityManager.NetworkCallback requestTestNetworkKeepAlive(ConnectivityManager cm) {
+        NetworkRequest.Builder builder = new NetworkRequest.Builder();
+        clearBuilderCapabilitiesReflective(builder);
+        builder.addTransportType(resolveTransportTest());
+        NetworkRequest request = builder.build();
 
-            NetworkRequest request = builder.build();
-            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    try {
-                        LinkProperties lp = cm.getLinkProperties(network);
-                        if (lp == null || expectedIface.equals(lp.getInterfaceName())) {
-                            capturedNetwork.compareAndSet(null, network);
-                            latch.countDown();
-                        }
-                    } catch (Throwable t) {
-                        capturedNetwork.compareAndSet(null, network);
-                        latch.countDown();
-                    }
-                }
-            };
+        ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {};
+        try {
             cm.requestNetwork(request, cb);
             return cb;
-        } catch (Throwable ignored) {
-            return null;
+        } catch (Throwable t) {
+            Throwable cause = unwrapThrowable(t);
+            throw new IllegalStateException(
+                    "requestNetwork(TRANSPORT_TEST) failed (test network would be torn down): "
+                            + cause.getClass().getSimpleName()
+                            + (cause.getMessage() != null ? (": " + cause.getMessage()) : ""),
+                    cause
+            );
         }
     }
 
@@ -574,54 +623,28 @@ public final class TestNetworkController {
         }
     }
 
-    private static void attachTestSpecifierIfAvailable(NetworkRequest.Builder builder, String ifaceName) {
-        try {
-            Class<?> specClass = Class.forName("android.net.TestNetworkSpecifier");
-            Constructor<?> ctor = specClass.getConstructor(String.class);
-            Object spec = ctor.newInstance(ifaceName);
-            for (Method m : builder.getClass().getMethods()) {
-                if ("setNetworkSpecifier".equals(m.getName())
-                        && m.getParameterTypes().length == 1
-                        && m.getParameterTypes()[0].isInstance(spec)) {
-                    m.invoke(builder, spec);
-                    return;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     private static Network waitForTestNetwork(
             ConnectivityManager cm,
             String ifaceName,
-            AtomicReference<Network> capturedNetwork,
-            CountDownLatch latch
+            long timeoutMs
     ) {
-        try {
-            latch.await(800, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        Network net = capturedNetwork.get();
-        if (net != null) {
-            return net;
-        }
         if (cm == null) {
             return null;
         }
-        for (int attempt = 0; attempt < 15; attempt++) {
+        long deadline = System.currentTimeMillis() + Math.max(500L, timeoutMs);
+        while (System.currentTimeMillis() < deadline) {
             Network found = findNetworkByInterface(cm, ifaceName);
             if (found != null) {
                 return found;
             }
             try {
-                Thread.sleep(40);
+                Thread.sleep(NETWORK_POLL_INTERVAL_MS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             }
         }
-        return null;
+        return findNetworkByInterface(cm, ifaceName);
     }
 
     @SuppressWarnings("deprecation")
@@ -711,7 +734,17 @@ public final class TestNetworkController {
     }
 
     private ConnectivityManager getConnectivityManager() {
-        if (systemContext == null) {
+        Context ctx = getShellAttributedContext();
+        if (ctx != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    return cm;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (systemContext == null || systemContext == ctx) {
             return null;
         }
         try {
